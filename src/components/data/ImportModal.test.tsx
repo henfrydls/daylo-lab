@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ImportModal } from './ImportModal'
@@ -122,6 +123,66 @@ describe('restoring a backup without a mouse', () => {
   })
 })
 
+/**
+ * On a phone there is nothing to drop and nothing to click. "Drop your backup file here",
+ * "or click to browse" and "Click to select a different file" asked for a mouse on a
+ * screen that only has a finger. A device whose only pointer is a finger reads verbs that
+ * fit it; a computer keeps the words it had.
+ */
+describe('the words on a phone', () => {
+  const zone = () => document.querySelector('label') as HTMLLabelElement
+  const touchOnly = (yes: boolean) =>
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          matches: yes && query === '(hover: none) and (pointer: coarse)',
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList
+    )
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('asks for the backup without dropping or clicking', () => {
+    touchOnly(true)
+    render(<ImportModal isOpen onClose={vi.fn()} />)
+
+    expect(zone()).toHaveTextContent('Choose your backup file')
+    expect(zone()).not.toHaveTextContent(/drop|click/i)
+  })
+
+  it('offers another file without clicking once one is in', async () => {
+    touchOnly(true)
+    render(<ImportModal isOpen onClose={vi.fn()} />)
+    await load(backup())
+
+    expect(zone()).toHaveTextContent('Choose a different file')
+    expect(zone()).not.toHaveTextContent(/click/i)
+  })
+
+  // Empty, a computer keeps the words it had: a file can be dropped there and a mouse can
+  // click. Once a file is in, it offers another in the same words as a phone.
+  it('keeps the empty words a computer had, and offers another file as a phone does', async () => {
+    touchOnly(false)
+    render(<ImportModal isOpen onClose={vi.fn()} />)
+
+    expect(zone()).toHaveTextContent('Drop your backup file here')
+    expect(zone()).toHaveTextContent('or click to browse')
+    expect(zone()).not.toHaveTextContent('Choose your backup file')
+
+    await load(backup())
+    expect(zone()).toHaveTextContent('Choose a different file')
+    expect(zone()).not.toHaveTextContent(/click/i)
+  })
+})
+
 // "1 activities, 1 logs" in the very question that asks whether to overwrite everything.
 describe('the counts it speaks of', () => {
   it('says one activity and one log entry in what it found', async () => {
@@ -169,5 +230,167 @@ describe('the counts it speaks of', () => {
     await userEvent.click(screen.getByRole('button', { name: /Import Data/ }))
 
     expect(await screen.findByText(/current data \(2 activities, 2 logs\)/)).toBeInTheDocument()
+  })
+})
+
+// Confirming closes the confirmation and the Import dialog in the same commit. The
+// confirmation is drawn through a portal and is the dialog's sibling, so the dialog let go
+// first, saw the focus outside itself and kept it, and the confirmation then sent it to the
+// Import Data button of the dialog that had just closed.
+describe('the focus after confirming an import', () => {
+  it('goes back to what opened Import', async () => {
+    function Page() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <button data-testid="opener" onClick={() => setOpen(true)}>
+            Import…
+          </button>
+          <ImportModal isOpen={open} onClose={() => setOpen(false)} />
+        </>
+      )
+    }
+    render(<Page />)
+    const opener = screen.getByTestId('opener')
+    opener.focus()
+    fireEvent.click(opener)
+    await load(backup())
+    const importData = screen.getByRole('button', { name: /Import Data/ })
+    importData.focus()
+    fireEvent.click(importData)
+    const yes = await screen.findByRole('button', { name: 'Import' })
+    yes.focus()
+
+    fireEvent.click(yes)
+
+    await waitFor(() => expect(useCalendarStore.getState().activities).toHaveLength(2))
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+})
+
+/**
+ * Closed from outside: a tap on the reminder closes Import by its prop, without Cancel
+ * (#277). That close has to be as complete as Cancel's, or what was half done stays alive
+ * behind today's sheet and comes back the next time Import opens.
+ */
+describe('closed from outside, by its prop', () => {
+  function Host() {
+    const [open, setOpen] = useState(true)
+    return (
+      <>
+        <button onClick={() => setOpen((o) => !o)}>toggle from outside</button>
+        <ImportModal isOpen={open} onClose={() => setOpen(false)} />
+      </>
+    )
+  }
+  const fromOutside = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'toggle from outside' }))
+  const pastTheLeaving = () => new Promise((resolve) => setTimeout(resolve, 500))
+
+  it('takes the replace confirmation with it, and it does not come back', async () => {
+    render(<Host />)
+    await load(backup())
+    await userEvent.click(screen.getByRole('radio', { name: /Replace all/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Import Data/ }))
+    expect(await screen.findByText('Replace All Data?')).toBeInTheDocument()
+
+    fromOutside()
+    await waitFor(() => expect(screen.queryByText('Replace All Data?')).not.toBeInTheDocument())
+    await pastTheLeaving()
+
+    expect(screen.queryByRole('button', { name: 'Replace All' })).not.toBeInTheDocument()
+    expect(useCalendarStore.getState().activities.map((a) => a.id)).toEqual(['a1'])
+  })
+
+  it('forgets a file that was loaded', async () => {
+    render(<Host />)
+    await load(backup())
+    expect(screen.getByText(/^1 activity$/)).toBeInTheDocument()
+
+    fromOutside()
+    await pastTheLeaving()
+    fromOutside()
+
+    expect(await screen.findByText(/Drop your backup file here/)).toBeInTheDocument()
+    expect(screen.queryByText(/^1 activity$/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Import Data/ })).toBeDisabled()
+  })
+
+  it('opens again empty, on merge, with nothing waiting to be confirmed', async () => {
+    render(<Host />)
+    await load(backup())
+    await userEvent.click(screen.getByRole('radio', { name: /Replace all/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Import Data/ }))
+    await screen.findByText('Replace All Data?')
+
+    fromOutside()
+    await pastTheLeaving()
+    fromOutside()
+    await pastTheLeaving()
+
+    expect(screen.queryByText('Replace All Data?')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Import Data/ })).toBeDisabled()
+    expect((document.querySelector('input[type="file"]') as HTMLInputElement).value).toBe('')
+
+    // A new file starts on merge, as on a first open, not on the replace left from before.
+    await load(backup())
+    expect(screen.getByRole('radio', { name: /Merge with existing/ })).toBeChecked()
+  })
+})
+
+/**
+ * Import did not take the focus as it opened (#246): it stayed on what opened it, Settings'
+ * row or the line under the empty month, and Tab went on behind the dialog. Somebody on a
+ * keyboard or a screen reader opened Import and was not in it.
+ */
+describe('the focus as Import opens', () => {
+  it('goes into the dialog', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const { rerender } = render(<ImportModal isOpen={false} onClose={vi.fn()} />)
+
+    rerender(<ImportModal isOpen onClose={vi.fn()} />)
+
+    // To the dialog itself, which says "Import Data", rather than somewhere inside it.
+    // It used to accept any control inside, which was the close button.
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Import Data' })).toHaveFocus())
+    opener.remove()
+  })
+
+  // On the close button an Enter pressed a moment after the one that opened Import, a key
+  // held a little long, closed it again. On the dialog it does nothing, and does not open
+  // the file picker either.
+  it('does nothing with an Enter pressed right after it opens', async () => {
+    const onClose = vi.fn()
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const { rerender } = render(<ImportModal isOpen={false} onClose={onClose} />)
+    rerender(<ImportModal isOpen onClose={onClose} />)
+    await waitFor(() =>
+      expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+    )
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    const picker = vi.spyOn(input, 'click')
+
+    await userEvent.keyboard('{Enter}')
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(picker).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    opener.remove()
+  })
+})
+
+// As in Export: the platform's radio took the colour of the desktop theme. See .app-radio.
+describe('the import mode choice', () => {
+  it('draws both radios as the app does', async () => {
+    render(<ImportModal isOpen onClose={vi.fn()} />)
+    await load(backup())
+
+    const radios = screen.getAllByRole('radio')
+    expect(radios).toHaveLength(2)
+    for (const radio of radios) expect(radio).toHaveClass('app-radio')
   })
 })

@@ -1,8 +1,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QuickLog } from './QuickLog'
+import { QUICK_LOG_ARMS_AFTER, QuickLog } from './QuickLog'
 import { useCalendarStore } from '../../store'
+import { formatDate } from '../../lib/dates'
+import { tabbable } from '../../lib/tabbable'
+
+/** Past the moment the sheet ignores presses once it opens (#215). On fake timers. */
+const arrive = () =>
+  act(() => {
+    vi.advanceTimersByTime(QUICK_LOG_ARMS_AFTER)
+  })
+
+/** The same on real timers. */
+const arriveForReal = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, QUICK_LOG_ARMS_AFTER + 50))
+  })
 
 // Helper to reset store state before each test
 const resetStore = () => {
@@ -125,6 +139,18 @@ describe('QuickLog', () => {
       render(<QuickLog />)
       expect(screen.getByTestId('quicklog-done-button')).toBeInTheDocument()
     })
+
+    // The grey bar at the top of a sheet says "drag me down", and this sheet does not move
+    // when dragged: it closes with the cross, Done or a tap outside. A bar that does
+    // nothing reads as broken, so the sheet opens straight on its title. The activities
+    // sheet, which does close on a drag, keeps its bar (BottomSheet.test.tsx).
+    it('opens on its title, with no drag handle above it', () => {
+      setupStoreWithActivities()
+      render(<QuickLog />)
+      const sheet = screen.getByTestId('quicklog-modal')
+      expect(sheet.firstElementChild).toContainElement(screen.getByRole('heading', { level: 2 }))
+      expect(sheet.querySelector('.rounded-full.bg-gray-300')).toBeNull()
+    })
   })
 
   describe('Activity List', () => {
@@ -151,6 +177,7 @@ describe('QuickLog', () => {
     it('bounces the checkbox and not the row it sits in', async () => {
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       const checkbox = screen.getAllByTestId('quicklog-activity-checkbox')[0]
       await userEvent.click(checkbox)
@@ -221,10 +248,230 @@ describe('QuickLog', () => {
         })
       })
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-create-first-activity'))
 
       expect(screen.getByTestId('quicklog-new-activity-input')).toBeInTheDocument()
+    })
+  })
+
+  describe('the first day', () => {
+    const todayStr = () => formatDate(new Date())
+    const otherDay = () => {
+      const day = new Date()
+      day.setDate(day.getDate() - 5)
+      return formatDate(day)
+    }
+    const LINE = 'Today is in. Log it again tomorrow.'
+    const open = (date: string) => act(() => useCalendarStore.setState({ selectedDate: date }))
+    const close = () => {
+      act(() => useCalendarStore.setState({ selectedDate: null }))
+      act(() => {
+        vi.advanceTimersByTime(400)
+      })
+    }
+    const habit = {
+      id: 'activity-1',
+      name: 'Exercise',
+      color: '#10B981',
+      createdAt: '2024-01-01',
+      updatedAt: '2024-01-01',
+    }
+    const completedOn = (date: string) =>
+      useCalendarStore
+        .getState()
+        .logs.filter((l) => l.date === date && l.completed)
+        .map((l) => l.activityId)
+
+    // The door opens today's sheet, and with nothing to log the only thing to do there is
+    // to name the first activity: so the sheet opens on the form, with the cursor in it.
+    it("opens today's sheet on the form, with the focus in the name", () => {
+      render(<QuickLog />)
+      open(todayStr())
+
+      const input = screen.getByTestId('quicklog-new-activity-input')
+      expect(input).toHaveFocus()
+      expect(screen.queryByTestId('quicklog-create-first-activity')).not.toBeInTheDocument()
+    })
+
+    it('keeps the focus in the name once the sheet has settled', () => {
+      render(<QuickLog />)
+      open(todayStr())
+      act(() => {
+        vi.advanceTimersByTime(400)
+      })
+
+      expect(screen.getByTestId('quicklog-new-activity-input')).toHaveFocus()
+    })
+
+    // A sheet still on its way out when today opens is opened again rather than put
+    // there, and the focus trap then sends the focus to the first thing it finds, the
+    // cross, a moment later. The name has to win.
+    it('keeps the focus in the name when the sheet opens again before it has left', () => {
+      render(<QuickLog />)
+      open(otherDay())
+      act(() => {
+        vi.advanceTimersByTime(400)
+      })
+      act(() => useCalendarStore.setState({ selectedDate: null }))
+      act(() => {
+        vi.advanceTimersByTime(50)
+      })
+      open(todayStr())
+      act(() => {
+        vi.advanceTimersByTime(400)
+      })
+
+      expect(screen.getByTestId('quicklog-new-activity-input')).toHaveFocus()
+    })
+
+    it('says it is today in the title', () => {
+      render(<QuickLog />)
+      open(todayStr())
+
+      const now = new Date()
+      const month = now.toLocaleString('en-US', { month: 'short' })
+      expect(document.getElementById('quicklog-title')).toHaveTextContent(
+        `Today · ${month} ${now.getDate()}`
+      )
+    })
+
+    it('opens any other day on the empty state, as before', () => {
+      render(<QuickLog />)
+      open(otherDay())
+
+      expect(screen.getByTestId('quicklog-create-first-activity')).toBeInTheDocument()
+      expect(screen.queryByTestId('quicklog-new-activity-input')).not.toBeInTheDocument()
+      expect(document.getElementById('quicklog-title')).not.toHaveTextContent('Today')
+    })
+
+    it('opens today on the list once there is an activity', () => {
+      act(() => useCalendarStore.setState({ activities: [habit] }))
+      render(<QuickLog />)
+      open(todayStr())
+
+      expect(screen.queryByTestId('quicklog-new-activity-input')).not.toBeInTheDocument()
+      expect(screen.getByTestId('quicklog-activity-checkbox')).toBeInTheDocument()
+    })
+
+    // Cancel goes back to the empty state and stays there: it does not bounce back.
+    it('lets Cancel go back to the empty state', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(<QuickLog />)
+      open(todayStr())
+      arrive()
+
+      await user.click(screen.getByTestId('quicklog-cancel-create'))
+
+      expect(screen.queryByTestId('quicklog-new-activity-input')).not.toBeInTheDocument()
+      expect(screen.getByTestId('quicklog-create-first-activity')).toBeInTheDocument()
+    })
+
+    it('uses examples for the placeholder, in a grey that can be read', () => {
+      render(<QuickLog />)
+      open(todayStr())
+
+      const input = screen.getByTestId('quicklog-new-activity-input')
+      expect(input).toHaveAttribute('placeholder', 'e.g., Exercise, Read, Meditate')
+      // The browser's own placeholder grey was 3.41:1 here; gray-500 is 4.84:1.
+      expect(input.className).toContain('placeholder:text-gray-500')
+    })
+
+    it('marks today when the first activity is added there, and says so once', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(<QuickLog />)
+      open(todayStr())
+      arrive()
+
+      await user.type(screen.getByTestId('quicklog-new-activity-input'), 'Read')
+      await user.click(screen.getByTestId('quicklog-add-activity'))
+
+      const [created] = useCalendarStore.getState().activities
+      expect(completedOn(todayStr())).toEqual([created.id])
+      expect(screen.getByTestId('quicklog-activity-checkbox')).toBeChecked()
+      expect(screen.getByTestId('first-day-line')).toHaveTextContent(new RegExp(`^${LINE}$`))
+      expect(screen.getAllByText(LINE)).toHaveLength(1)
+
+      // Closing takes it away for good: the next opening of the same day says nothing.
+      close()
+      open(todayStr())
+      expect(screen.queryByTestId('first-day-line')).not.toBeInTheDocument()
+    })
+
+    // Once means once: opening the form for another activity takes it away, and Cancel
+    // does not bring it back to be read out a second time.
+    it('goes for good once the form is opened again', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(<QuickLog />)
+      open(todayStr())
+      arrive()
+
+      await user.type(screen.getByTestId('quicklog-new-activity-input'), 'Read')
+      await user.click(screen.getByTestId('quicklog-add-activity'))
+      const line = screen.getByTestId('first-day-line')
+      expect(line).toHaveAttribute('aria-live', 'polite')
+      await user.click(screen.getByTestId('quicklog-new-activity-button'))
+      expect(screen.queryByTestId('first-day-line')).not.toBeInTheDocument()
+
+      await user.click(screen.getByTestId('quicklog-cancel-create'))
+      expect(screen.queryByTestId('first-day-line')).not.toBeInTheDocument()
+      expect(screen.queryByText(LINE)).not.toBeInTheDocument()
+    })
+
+    // "Today is in" is only true while today is ticked. Unticking makes it a lie, so it
+    // goes, and ticking again in the same opening does not bring it back: it was said.
+    it('goes when today is unticked, and does not come back on ticking it again', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(<QuickLog />)
+      open(todayStr())
+      arrive()
+
+      await user.type(screen.getByTestId('quicklog-new-activity-input'), 'Read')
+      await user.click(screen.getByTestId('quicklog-add-activity'))
+      expect(screen.getByTestId('first-day-line')).toBeInTheDocument()
+
+      await user.click(screen.getByTestId('quicklog-activity-checkbox'))
+      expect(screen.getByTestId('quicklog-activity-checkbox')).not.toBeChecked()
+      expect(screen.queryByTestId('first-day-line')).not.toBeInTheDocument()
+
+      await user.click(screen.getByTestId('quicklog-activity-checkbox'))
+      expect(screen.getByTestId('quicklog-activity-checkbox')).toBeChecked()
+      expect(screen.queryByTestId('first-day-line')).not.toBeInTheDocument()
+    })
+
+    // Decided: the first activity made from another day's sheet marks that day, as it
+    // always has. "Today is in" would be untrue there, so the sheet says nothing.
+    it("marks the sheet's own day when the first activity is added on another day, and says nothing", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(<QuickLog />)
+      open(otherDay())
+      arrive()
+
+      await user.click(screen.getByTestId('quicklog-create-first-activity'))
+      await user.type(screen.getByTestId('quicklog-new-activity-input'), 'Read')
+      await user.click(screen.getByTestId('quicklog-add-activity'))
+
+      const [created] = useCalendarStore.getState().activities
+      expect(completedOn(otherDay())).toEqual([created.id])
+      expect(completedOn(todayStr())).toEqual([])
+      expect(screen.queryByTestId('first-day-line')).not.toBeInTheDocument()
+      expect(screen.queryByText(LINE)).not.toBeInTheDocument()
+    })
+
+    it('says nothing when the activity added today is not the first', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      act(() => useCalendarStore.setState({ activities: [habit] }))
+      render(<QuickLog />)
+      open(todayStr())
+      arrive()
+
+      await user.click(screen.getByTestId('quicklog-new-activity-button'))
+      await user.type(screen.getByTestId('quicklog-new-activity-input'), 'Read')
+      await user.click(screen.getByTestId('quicklog-add-activity'))
+
+      expect(completedOn(todayStr())).toHaveLength(1)
+      expect(screen.queryByTestId('first-day-line')).not.toBeInTheDocument()
     })
   })
 
@@ -233,6 +480,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       const checkboxes = screen.getAllByTestId('quicklog-activity-checkbox')
       expect(checkboxes[0]).not.toBeChecked()
@@ -246,6 +494,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithLogs()
       render(<QuickLog />)
+      arrive()
 
       const checkboxes = screen.getAllByTestId('quicklog-activity-checkbox')
       expect(checkboxes[0]).toBeChecked()
@@ -259,6 +508,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       const checkboxes = screen.getAllByTestId('quicklog-activity-checkbox')
       await user.click(checkboxes[0])
@@ -275,6 +525,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
 
@@ -287,6 +538,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
 
@@ -297,6 +549,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       await user.type(screen.getByTestId('quicklog-new-activity-input'), 'New Activity')
@@ -308,6 +561,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       await user.type(screen.getByTestId('quicklog-new-activity-input'), 'New Activity')
@@ -329,6 +583,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       await user.type(screen.getByTestId('quicklog-new-activity-input'), 'Enter Activity')
@@ -343,6 +598,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       expect(screen.getByTestId('quicklog-new-activity-input')).toBeInTheDocument()
@@ -368,6 +624,7 @@ describe('QuickLog', () => {
       })
 
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       expect(screen.getByTestId('quicklog-new-activity-input')).toBeInTheDocument()
@@ -391,6 +648,7 @@ describe('QuickLog', () => {
       setupStoreWithActivities()
       const initialCount = useCalendarStore.getState().activities.length
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       await user.type(screen.getByTestId('quicklog-new-activity-input'), '   ')
@@ -405,6 +663,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       await user.type(screen.getByTestId('quicklog-new-activity-input'), '  Trimmed Activity  ')
@@ -432,6 +691,7 @@ describe('QuickLog', () => {
       })
 
       render(<QuickLog />)
+      arrive()
 
       expect(screen.getByTestId('quicklog-modal')).toBeInTheDocument()
 
@@ -454,6 +714,7 @@ describe('QuickLog', () => {
       })
 
       render(<QuickLog />)
+      arrive()
 
       expect(screen.getByTestId('quicklog-modal')).toBeInTheDocument()
 
@@ -500,6 +761,7 @@ describe('QuickLog', () => {
       })
 
       render(<QuickLog />)
+      arrive()
 
       expect(screen.getByTestId('quicklog-modal')).toBeInTheDocument()
 
@@ -580,6 +842,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
 
@@ -592,6 +855,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
 
@@ -604,6 +868,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
 
@@ -630,6 +895,7 @@ describe('QuickLog', () => {
         })
       })
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       expect(screen.getByTestId('quicklog-color-blue')).toHaveAttribute('aria-checked', 'true')
@@ -648,6 +914,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       expect(screen.getByTestId('quicklog-color-pink')).toHaveAttribute('aria-checked', 'true')
@@ -677,6 +944,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       await user.type(screen.getByTestId('quicklog-new-activity-input'), 'Gym')
@@ -692,6 +960,7 @@ describe('QuickLog', () => {
       act(() => useCalendarStore.setState({ selectedDate: '2024-01-16' }))
 
       expect(screen.queryByTestId('quicklog-new-activity-input')).not.toBeInTheDocument()
+      arrive()
 
       await user.click(screen.getByTestId('quicklog-new-activity-button'))
       expect(screen.getByTestId('quicklog-new-activity-input')).toHaveValue('')
@@ -702,6 +971,7 @@ describe('QuickLog', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
       setupStoreWithActivities()
       render(<QuickLog />)
+      arrive()
 
       // Green, blue and purple are taken; making one more must not leave the next form
       // on the color just used.
@@ -859,5 +1129,477 @@ describe('arriving and leaving', () => {
     frames()
     expect(sheet().className).toContain('translate-y-0')
     expect(screen.getByText('Feb 20, 2024')).toBeInTheDocument()
+  })
+})
+
+/**
+ * R-09. Yesterday's sheet, on a morning when yesterday is still open, says so under the
+ * date, and once something is ticked the same line says the run it made. Friday 13
+ * November 2026, with the 9th, 10th and 11th logged and the 12th empty.
+ */
+describe("yesterday's sheet, while yesterday is still open", () => {
+  const habits = [
+    {
+      id: 'a1',
+      name: 'Exercise',
+      color: '#10B981',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+    {
+      id: 'a2',
+      name: 'Reading',
+      color: '#3B82F6',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ]
+  const loggedOn = (...dates: string[]) =>
+    dates.map((date) => ({
+      id: `l-${date}`,
+      activityId: 'a1',
+      date,
+      completed: true,
+      createdAt: date,
+    }))
+  const rescue = loggedOn('2026-11-09', '2026-11-10', '2026-11-11')
+  const line = () => screen.queryByTestId('yesterday-line')
+  const offer = 'Yesterday is still open. Log any activity to make 4 days in a row.'
+
+  const openOn = (date: string, logs = rescue) => {
+    act(() => {
+      useCalendarStore.setState({ activities: habits, logs, selectedDate: date })
+    })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 10, 13, 9, 0))
+    resetStore()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('says yesterday is still open, and the run logging it will make', () => {
+    render(<QuickLog />)
+    openOn('2026-11-12')
+
+    expect(line()).toHaveTextContent(offer)
+  })
+
+  it('promises one more when today is already logged', () => {
+    render(<QuickLog />)
+    openOn('2026-11-12', [...rescue, ...loggedOn('2026-11-13')])
+
+    expect(line()).toHaveTextContent('Log any activity to make 5 days in a row.')
+  })
+
+  // The instant of the rescue happens where the person is looking. The line is the same
+  // element before and after, so its reserved height stays and the list does not move
+  // under the finger.
+  it('turns into the run it made once something is ticked, in the same place', async () => {
+    render(<QuickLog />)
+    openOn('2026-11-12')
+    await arriveForReal()
+    const before = line()
+    const firstBox = screen.getAllByTestId('quicklog-activity-checkbox')[0]
+
+    fireEvent.click(firstBox)
+
+    expect(line()).toBe(before)
+    expect(line()).toHaveTextContent('4 days in a row')
+    expect(line()).not.toHaveTextContent('still open')
+    expect(line()!.className).toContain('min-h-10')
+    expect(screen.getAllByTestId('quicklog-activity-checkbox')[0]).toBe(firstBox)
+  })
+
+  it('offers again if what was ticked is unticked', async () => {
+    render(<QuickLog />)
+    openOn('2026-11-12')
+    await arriveForReal()
+    const box = screen.getAllByTestId('quicklog-activity-checkbox')[0]
+
+    fireEvent.click(box)
+    fireEvent.click(box)
+
+    expect(line()).toHaveTextContent(offer)
+  })
+
+  it('says nothing once yesterday is logged and the sheet is opened again', async () => {
+    render(<QuickLog />)
+    openOn('2026-11-12')
+    await arriveForReal()
+    fireEvent.click(screen.getAllByTestId('quicklog-activity-checkbox')[0])
+    act(() => {
+      useCalendarStore.setState({ selectedDate: null })
+    })
+
+    // Straight back, while the sheet is still on its way out and so never unmounted.
+    act(() => {
+      useCalendarStore.setState({ selectedDate: '2026-11-12' })
+    })
+
+    expect(line()).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["today's sheet", '2026-11-13', rescue],
+    ['the sheet of an older day', '2026-11-10', rescue],
+    ["yesterday's sheet after a run of two", '2026-11-12', loggedOn('2026-11-10', '2026-11-11')],
+    [
+      "yesterday's sheet after two empty days",
+      '2026-11-12',
+      loggedOn('2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10'),
+    ],
+  ])('says nothing on %s', (_, date, logs) => {
+    render(<QuickLog />)
+    openOn(date, logs)
+
+    expect(screen.getByTestId('quicklog-modal')).toBeInTheDocument()
+    expect(line()).not.toBeInTheDocument()
+  })
+})
+
+/**
+ * A day that has not happened yet (#211). Its boxes cannot be ticked, and one line says
+ * why. What an older version let somebody tick there stays as it is: shown, not editable.
+ */
+describe('a day that has not happened yet', () => {
+  const habits = [
+    {
+      id: 'a1',
+      name: 'Exercise',
+      color: '#10B981',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+    {
+      id: 'a2',
+      name: 'Reading',
+      color: '#3B82F6',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ]
+  const NOT_YET = "This day hasn't happened yet."
+  const boxes = () => screen.getAllByTestId('quicklog-activity-checkbox')
+
+  const openOn = (
+    date: string,
+    logs: ReturnType<typeof useCalendarStore.getState>['logs'] = []
+  ) => {
+    act(() => {
+      useCalendarStore.setState({ activities: habits, logs, selectedDate: date })
+    })
+  }
+
+  beforeEach(() => {
+    // Friday 13 November 2026, in the morning.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 10, 13, 9, 0))
+    resetStore()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('cannot be ticked tomorrow, and one line says why', async () => {
+    render(<QuickLog />)
+    openOn('2026-11-14')
+    await arriveForReal()
+
+    expect(screen.getByText(NOT_YET)).toBeInTheDocument()
+    boxes().forEach((box) => expect(box).toBeDisabled())
+
+    fireEvent.click(boxes()[0])
+    fireEvent.click(screen.getByText('Reading'))
+
+    expect(useCalendarStore.getState().logs).toEqual([])
+  })
+
+  it('is told to a screen reader as the sheet opens', () => {
+    render(<QuickLog />)
+    openOn('2026-11-14')
+
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(NOT_YET)
+  })
+
+  it.each([
+    ['today', '2026-11-13'],
+    ['yesterday', '2026-11-12'],
+  ])('is not said %s, and the boxes tick as they always did', async (_, date) => {
+    render(<QuickLog />)
+    openOn(date)
+    await arriveForReal()
+
+    expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog')).not.toHaveAccessibleDescription()
+    boxes().forEach((box) => expect(box).toBeEnabled())
+
+    fireEvent.click(boxes()[0])
+
+    expect(useCalendarStore.getState().logs).toMatchObject([
+      { activityId: 'a1', date, completed: true },
+    ])
+  })
+
+  it('keeps what an older version logged on a future day, shown and not editable', async () => {
+    const old = [
+      {
+        id: 'l-old',
+        activityId: 'a1',
+        date: '2026-11-20',
+        completed: true,
+        createdAt: '2026-11-01',
+      },
+    ]
+    render(<QuickLog />)
+    openOn('2026-11-20', old)
+    await arriveForReal()
+
+    expect(screen.getByText(NOT_YET)).toBeInTheDocument()
+    expect(boxes()[0]).toBeChecked()
+    expect(boxes()[0]).toBeDisabled()
+    expect(boxes()[1]).not.toBeChecked()
+
+    fireEvent.click(boxes()[0])
+    fireEvent.click(screen.getByText('Exercise'))
+
+    expect(useCalendarStore.getState().logs).toEqual(old)
+  })
+
+  // Readable, not greyed out: only what invites a press that would do nothing goes.
+  it('draws the rows as they are, without the hand or the hover of something to press', () => {
+    render(<QuickLog />)
+    openOn('2026-11-14')
+    const row = screen.getByText('Exercise').closest('label')!
+
+    expect(row.className).not.toMatch(/cursor-pointer|hover:|opacity/)
+
+    act(() => {
+      useCalendarStore.setState({ selectedDate: '2026-11-13' })
+    })
+    expect(screen.getByText('Exercise').closest('label')!.className).toMatch(
+      /cursor-pointer.*hover:bg-gray-50/
+    )
+  })
+
+  it('makes an activity from a future day without logging it there', async () => {
+    render(<QuickLog />)
+    openOn('2026-11-14')
+    await arriveForReal()
+
+    fireEvent.click(screen.getByTestId('quicklog-new-activity-button'))
+    fireEvent.change(screen.getByTestId('quicklog-new-activity-input'), {
+      target: { value: 'Stretch' },
+    })
+    fireEvent.click(screen.getByTestId('quicklog-add-activity'))
+
+    expect(useCalendarStore.getState().activities.map((a) => a.name)).toContain('Stretch')
+    expect(useCalendarStore.getState().logs).toEqual([])
+  })
+
+  it('opens up once that day arrives, without reloading', async () => {
+    render(<QuickLog />)
+    openOn('2026-11-14')
+    await arriveForReal()
+    expect(boxes()[0]).toBeDisabled()
+
+    // The app learns a new day started when it comes back to the front.
+    vi.setSystemTime(new Date(2026, 10, 14, 7, 0))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+
+    expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument()
+    boxes().forEach((box) => expect(box).toBeEnabled())
+  })
+})
+
+/**
+ * Where the focus goes when the sheet closes and what opened it is gone. The Today bar
+ * first, the first day's door after it: in that order whatever their order on the page.
+ */
+describe('the focus when what opened the sheet is gone', () => {
+  // Read while the tests are collected, before any of them runs: some above replace it
+  // with a spy that does not close the sheet, and leave it there.
+  const setSelectedDate = useCalendarStore.getState().setSelectedDate
+
+  beforeEach(() => {
+    resetStore()
+    useCalendarStore.setState({ setSelectedDate })
+  })
+
+  function closeWithTheFocusInside() {
+    const cross = screen.getByRole('button', { name: 'Close quick log' })
+    cross.focus()
+    fireEvent.click(cross)
+  }
+
+  it('goes to the Today bar before the door, though the door comes first on the page', async () => {
+    render(
+      <>
+        <button type="button" data-testid="first-day-door">
+          Door
+        </button>
+        <button type="button" data-testid="log-today-bar">
+          Today
+        </button>
+        <QuickLog />
+      </>
+    )
+    act(() => useCalendarStore.setState({ selectedDate: formatDate(new Date()) }))
+    await screen.findByTestId('quicklog-modal')
+    await arriveForReal()
+
+    closeWithTheFocusInside()
+
+    await waitFor(() => expect(screen.getByTestId('log-today-bar')).toHaveFocus())
+  })
+
+  it('goes to the door when there is no Today bar', async () => {
+    render(
+      <>
+        <button type="button" data-testid="first-day-door">
+          Door
+        </button>
+        <QuickLog />
+      </>
+    )
+    act(() => useCalendarStore.setState({ selectedDate: formatDate(new Date()) }))
+    await screen.findByTestId('quicklog-modal')
+    await arriveForReal()
+
+    closeWithTheFocusInside()
+
+    await waitFor(() => expect(screen.getByTestId('first-day-door')).toHaveFocus())
+  })
+})
+
+/**
+ * Tab with the sheet open, from the button that opened it. The sheet does not take the
+ * focus as it opens, so the focus is still on the Today bar (or yesterday's row) behind it,
+ * and Tab from there walked the page behind the sheet (#272).
+ */
+describe('Tab with the sheet open', () => {
+  const setSelectedDate = useCalendarStore.getState().setSelectedDate
+  const today = formatDate(new Date())
+  const yesterday = formatDate(new Date(Date.now() - 24 * 60 * 60 * 1000))
+
+  beforeEach(() => {
+    setupStoreWithActivities()
+    useCalendarStore.setState({ selectedDate: null, setSelectedDate })
+  })
+
+  function Page({ date }: { date: string }) {
+    return (
+      <>
+        <button type="button" data-testid="before">
+          Before
+        </button>
+        <button
+          type="button"
+          data-testid="opener"
+          onClick={() => useCalendarStore.getState().setSelectedDate(date)}
+        >
+          Open
+        </button>
+        <button type="button" data-testid="after">
+          After
+        </button>
+        <QuickLog />
+      </>
+    )
+  }
+
+  async function openFromTheOpener(date: string) {
+    render(<Page date={date} />)
+    const opener = screen.getByTestId('opener')
+    opener.focus()
+    fireEvent.click(opener)
+    const sheet = await screen.findByTestId('quicklog-modal')
+    expect(opener).toHaveFocus()
+    return { opener, sheet }
+  }
+
+  it.each([
+    ['today', today],
+    ['yesterday', yesterday],
+  ])("takes Tab from the opener into %s's sheet, at its first control", async (_, date) => {
+    const { opener, sheet } = await openFromTheOpener(date)
+
+    fireEvent.keyDown(opener, { key: 'Tab' })
+
+    expect(screen.getByRole('button', { name: 'Close quick log' })).toHaveFocus()
+    expect(sheet).toContainElement(document.activeElement as HTMLElement)
+  })
+
+  it.each([
+    ['today', today],
+    ['yesterday', yesterday],
+  ])("takes Shift+Tab from the opener into %s's sheet, at its last control", async (_, date) => {
+    const { opener, sheet } = await openFromTheOpener(date)
+
+    fireEvent.keyDown(opener, { key: 'Tab', shiftKey: true })
+
+    const controls = tabbable(sheet)
+    expect(document.activeElement).toBe(controls[controls.length - 1])
+  })
+
+  // WKWebView on a Mac with "Keyboard navigation" off moves Tab between fields only, so
+  // every Tab, not just the ones at either end, has to be the sheet's own.
+  it.each([
+    ['Tab', false],
+    ['Shift+Tab', true],
+  ])('moves every %s itself, from a control in the middle of the sheet', async (_, shiftKey) => {
+    const { sheet } = await openFromTheOpener(today)
+    const controls = tabbable(sheet)
+    const middle = Math.floor(controls.length / 2)
+    act(() => controls[middle].focus())
+
+    for (let press = 1; press <= controls.length + 2; press++) {
+      const went = fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey })
+      const want =
+        (((middle + (shiftKey ? -press : press)) % controls.length) + controls.length) %
+        controls.length
+      expect(went).toBe(false)
+      expect(document.activeElement).toBe(controls[want])
+    }
+  })
+
+  it('gives the focus back to the opener after Escape from inside', async () => {
+    const { opener } = await openFromTheOpener(today)
+    fireEvent.keyDown(opener, { key: 'Tab' })
+
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByTestId('quicklog-modal')).not.toBeInTheDocument())
+    expect(opener).toHaveFocus()
+  })
+
+  it('gives the focus back to the opener after Done', async () => {
+    const { opener } = await openFromTheOpener(today)
+    await arriveForReal()
+    const done = screen.getByTestId('quicklog-done-button')
+    done.focus()
+
+    fireEvent.click(done)
+
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
+  // A tap on the backdrop takes the focus off the opener and drops it on the page.
+  it('gives the focus back to the opener after a tap on the backdrop', async () => {
+    const { opener, sheet } = await openFromTheOpener(today)
+    await arriveForReal()
+    act(() => opener.blur())
+    const backdrop = sheet.parentElement!.querySelector<HTMLElement>('[data-backdrop]')!
+
+    fireEvent.click(backdrop)
+
+    await waitFor(() => expect(opener).toHaveFocus())
   })
 })

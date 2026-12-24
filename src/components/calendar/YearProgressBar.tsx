@@ -1,6 +1,7 @@
 import { useMemo, memo } from 'react'
-import { formatDate, getYearDays } from '../../lib/dates'
+import { formatDate, getYearDays, parseDateString } from '../../lib/dates'
 import { useTodayDate } from '../../lib/today'
+import { plural } from '../../lib/plural'
 
 const MONTHS_SHORT = [
   'Jan',
@@ -22,18 +23,18 @@ interface YearProgressBarProps {
   logsByDate: Map<string, number>
   totalActivities: number
   /**
-   * The run ending today, worked out over every log there is rather than over this year.
-   * It arrives as a number instead of being computed here so that this bar and the
-   * Statistics panel cannot disagree about the same run.
+   * The person's first day (lib/firstDay). The year it falls in is counted from it, as the
+   * month is: somebody a week in read "6 of 329 days so far" beside a November of 6 of 7.
+   * Every other year is counted whole.
    */
-  currentStreak: number
+  firstDay?: string | null
 }
 
 export const YearProgressBar = memo(function YearProgressBar({
   year,
   logsByDate,
   totalActivities,
-  currentStreak,
+  firstDay = null,
 }: YearProgressBarProps) {
   // The app's day, not the clock's: see useTodayDate.
   const today = useTodayDate()
@@ -42,8 +43,10 @@ export const YearProgressBar = memo(function YearProgressBar({
   const { activeDays, totalDaysElapsed, percentage, bestMonth } = useMemo(() => {
     const yearDays = getYearDays(year)
 
-    // Count days elapsed up to today
-    const elapsed = yearDays.filter((d) => d <= today).length
+    // Count days elapsed up to today, from the person's first day in the year they began.
+    const from =
+      firstDay !== null && firstDay.startsWith(`${year}-`) ? parseDateString(firstDay) : null
+    const elapsed = yearDays.filter((d) => d <= today && (from === null || d >= from)).length
 
     // Count days with at least one completion
     // Days gone by only: the bar reads "N of M days", and M stops at today, so a day still
@@ -66,6 +69,16 @@ export const YearProgressBar = memo(function YearProgressBar({
       monthCounts[monthIdx]++
     })
 
+    // "Best: Nov" in the first month of using Daylo names the only month there is, so it
+    // waits until days have been done in two different months, counted over everything ever
+    // logged up to today and not over the year on screen: "only one month" is the first
+    // month of use, and somebody with years behind them would otherwise lose "Best" every
+    // January. Once there are two, any year with a day done names its best month, even a
+    // year on screen that had only one.
+    const monthsEverDone = new Set<string>()
+    logsByDate.forEach((count, dateStr) => {
+      if (count > 0 && dateStr <= limit) monthsEverDone.add(dateStr.substring(0, 7))
+    })
     let bestMonthIdx = 0
     let bestMonthCount = 0
     for (let i = 0; i < 12; i++) {
@@ -79,9 +92,9 @@ export const YearProgressBar = memo(function YearProgressBar({
       activeDays: active,
       totalDaysElapsed: elapsed,
       percentage: pct,
-      bestMonth: bestMonthCount > 0 ? MONTHS_SHORT[bestMonthIdx] : null,
+      bestMonth: monthsEverDone.size > 1 && bestMonthCount > 0 ? MONTHS_SHORT[bestMonthIdx] : null,
     }
-  }, [year, logsByDate, today])
+  }, [year, logsByDate, today, firstDay])
 
   if (totalActivities === 0) {
     return null
@@ -110,24 +123,24 @@ export const YearProgressBar = memo(function YearProgressBar({
             second number was: Henfry read 20/277 on his phone and took the 277 for a
             mistake, when it was the days of the year that had gone by. "So far" only while
             the year is running; once it has ended every day of it has gone by, and the
-            words would be promising days that are never coming. */}
+            words would be promising days that are never coming.
+            The percentage is those two numbers divided, so it sits with them. It used to sit
+            on the right after "Best: Oct", and Henfry read "Best: Oct 16%" as October's share,
+            when October's own card said 68%. */}
         <span>
           <span className="font-semibold text-gray-700">{activeDays}</span> of {totalDaysElapsed}{' '}
-          days{isThisYear ? ' so far' : ''}
-        </span>
-        <div className="flex items-center gap-3">
-          {currentStreak > 0 && (
-            <span>
-              <span className="font-semibold text-gray-700">{currentStreak}</span>d streak
-            </span>
-          )}
-          {bestMonth && (
-            <span>
-              Best: <span className="font-semibold text-gray-700">{bestMonth}</span>
-            </span>
-          )}
+          {plural(totalDaysElapsed, 'day', 'days')}
+          {isThisYear ? ' so far' : ''}
+          <span aria-hidden="true"> · </span>
           <span className="font-semibold text-emerald-600">{percentage}%</span>
-        </div>
+        </span>
+        {/* The run that is still going is not here. It is in the header, on every screen,
+            and this row sat under it saying the same number a second time. */}
+        {bestMonth && (
+          <span>
+            Best: <span className="font-semibold text-gray-700">{bestMonth}</span>
+          </span>
+        )}
       </div>
     </div>
   )

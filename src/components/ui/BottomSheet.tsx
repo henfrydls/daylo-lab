@@ -6,6 +6,8 @@ interface BottomSheetProps {
   isOpen: boolean
   onClose: () => void
   children: ReactNode
+  /** Where the focus goes on closing when what opened the sheet has gone. */
+  fallbackFocus?: () => HTMLElement | null
   'aria-label'?: string
 }
 
@@ -45,6 +47,7 @@ export function BottomSheet({
   isOpen,
   onClose,
   children,
+  fallbackFocus,
   'aria-label': ariaLabel = 'Bottom sheet',
 }: BottomSheetProps) {
   const sheetRef = useRef<HTMLDivElement>(null)
@@ -56,7 +59,7 @@ export function BottomSheet({
   // had: shut faster than they land and the next opening had nowhere to come up from.
   const sheetVisible = useArrival(isVisible)
 
-  useFocusTrap(sheetRef, isOpen, { onEscape: onClose, autoFocus: false })
+  useFocusTrap(sheetRef, isOpen, { onEscape: onClose, autoFocus: false, fallbackFocus })
 
   // Drag state. The state is what is drawn; the refs are what the next event reads, which
   // it needs before React has rendered anything, and which the list's own listeners need
@@ -442,7 +445,7 @@ export function BottomSheet({
             handing it on to the page behind. */}
         <div
           ref={listRef}
-          className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-4 pb-6"
+          className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-4 pb-[calc(1.5rem+var(--inset-bottom))]"
           data-testid="bottom-sheet-list"
         >
           {children}

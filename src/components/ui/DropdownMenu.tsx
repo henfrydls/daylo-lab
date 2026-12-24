@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { useAnimatedPresence } from '../../hooks'
+import { isTab } from '../../lib/keys'
+import { onAndroidBack } from '../../lib/androidBack'
 
 export interface DropdownMenuActionItem {
   type?: 'action'
@@ -32,10 +34,31 @@ export interface DropdownMenuProps {
   trigger: ReactNode
   items: DropdownMenuItem[]
   'data-testid'?: string
+  /** Told when it opens and closes, so what must not come up over it can wait. */
+  onOpenChange?: (open: boolean) => void
 }
 
-export function DropdownMenu({ trigger, items, 'data-testid': testId }: DropdownMenuProps) {
+export function DropdownMenu({
+  trigger,
+  items,
+  'data-testid': testId,
+  onOpenChange,
+}: DropdownMenuProps) {
   const [isOpen, setIsOpen] = useState(false)
+  // In a ref, so a caller that writes the function inline is not told again on every render.
+  const tell = useRef(onOpenChange)
+  useEffect(() => {
+    tell.current = onOpenChange
+  })
+  useEffect(() => {
+    tell.current?.(isOpen)
+    // Taken out of the page while open (the corner turning from a menu into the gear): it
+    // says it closed, or whoever was waiting for it waits for ever. Only an open one says
+    // so, which is also what lets two of these share one listener: the copy that is never
+    // opened never speaks after it mounts.
+    if (!isOpen) return
+    return () => tell.current?.(false)
+  }, [isOpen])
   const { shouldRender: shouldRenderMenu, isVisible: isMenuVisible } = useAnimatedPresence(
     isOpen,
     100
@@ -44,6 +67,13 @@ export function DropdownMenu({ trigger, items, 'data-testid': testId }: Dropdown
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [focusedIndex, setFocusedIndex] = useState(-1)
+
+  // Android's back takes the menu away, the way Escape does, and not Daylo with it (#204).
+  // On the stack only while open: with nothing there, back goes on closing the app.
+  useEffect(() => {
+    if (!isOpen) return
+    return onAndroidBack(() => setIsOpen(false))
+  }, [isOpen])
 
   // Close on click outside
   useEffect(() => {
@@ -81,6 +111,11 @@ export function DropdownMenu({ trigger, items, 'data-testid': testId }: Dropdown
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!isOpen) return
+      // Tab first, and not in the switch: on Linux Shift+Tab has no name (see isTab).
+      if (isTab(event)) {
+        setIsOpen(false)
+        return
+      }
 
       switch (event.key) {
         case 'Escape':
@@ -126,9 +161,6 @@ export function DropdownMenu({ trigger, items, 'data-testid': testId }: Dropdown
           ) {
             handleItemClick(actionItems[focusedIndex])
           }
-          break
-        case 'Tab':
-          setIsOpen(false)
           break
       }
     }

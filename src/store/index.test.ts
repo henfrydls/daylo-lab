@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useCalendarStore } from './index'
+import { useCalendarStore, STORAGE_KEY } from './index'
+import { useSaveNotice } from './saveNotice'
+import { useRescueStore } from './rescue'
+import { personFirstDay } from '../lib/firstDay'
+import { renderHook } from '@testing-library/react'
+import { useToday } from '../lib/today'
 
 describe('useCalendarStore', () => {
   beforeEach(() => {
@@ -454,8 +459,6 @@ describe('starting a new day', () => {
       currentView: 'year',
       _feedbackAsked: true,
       _loggedThisSession: true,
-      _offerThisSession: 'reminder',
-      _checkinNoticeShown: true,
       _hasHydrated: true,
     })
 
@@ -464,9 +467,74 @@ describe('starting a new day', () => {
     const state = useCalendarStore.getState()
     expect(state._feedbackAsked).toBe(true)
     expect(state._loggedThisSession).toBe(true)
-    expect(state._offerThisSession).toBe('reminder')
-    expect(state._checkinNoticeShown).toBe(true)
     expect(state._hasHydrated).toBe(true)
+  })
+
+  // Except the notice that had the session (#326): a new day is a new session of them, and
+  // the card that says a write failed lets go of it too, unless it is still on screen.
+  it('starts a new session of notices', () => {
+    useCalendarStore.setState({ _offerThisSession: 'reminder', _tickedThisSession: true })
+    useSaveNotice.setState({ up: false, shown: true })
+
+    useCalendarStore.getState().startNewDay('2026-12-01')
+
+    expect(useCalendarStore.getState()._offerThisSession).toBeNull()
+    expect(useCalendarStore.getState()._tickedThisSession).toBe(false)
+    expect(useSaveNotice.getState().shown).toBe(false)
+  })
+
+  it('starts the same new session when somebody comes back after half an hour away', () => {
+    useCalendarStore.setState({ _offerThisSession: 'reminder', _tickedThisSession: true })
+    useSaveNotice.setState({ up: false, shown: true })
+
+    useCalendarStore.getState().startNoticeSession()
+
+    expect(useCalendarStore.getState()._offerThisSession).toBeNull()
+    expect(useCalendarStore.getState()._tickedThisSession).toBe(false)
+    expect(useSaveNotice.getState().shown).toBe(false)
+  })
+
+  // A notice still on screen keeps the new session, in the same set: it took the session
+  // when it opened, and would not take it again.
+  it('gives the new session to the notice still on screen', () => {
+    useCalendarStore.setState({ _offerThisSession: 'reminder', _tickedThisSession: true })
+
+    useCalendarStore.getState().startNewDay('2026-12-01', 'reminder')
+    expect(useCalendarStore.getState()._offerThisSession).toBe('reminder')
+    expect(useCalendarStore.getState()._tickedThisSession).toBe(false)
+
+    useCalendarStore.getState().startNoticeSession('rating')
+    expect(useCalendarStore.getState()._offerThisSession).toBe('rating')
+  })
+
+  // The visits the update pill counts (#325) are these sessions, and a launch is one too.
+  it('starts a new visit on a new day and on coming back after half an hour away', () => {
+    useCalendarStore.setState({ _visit: 4 })
+
+    useCalendarStore.getState().startNewDay('2026-12-01')
+    expect(useCalendarStore.getState()._visit).toBe(5)
+
+    useCalendarStore.getState().startNoticeSession()
+    expect(useCalendarStore.getState()._visit).toBe(6)
+  })
+
+  it('leaves the session to the card that says a write failed while it is up', () => {
+    useSaveNotice.setState({ up: true, shown: true })
+
+    useCalendarStore.getState().startNewDay('2026-12-01')
+
+    expect(useSaveNotice.getState().shown).toBe(true)
+    useSaveNotice.setState({ up: false, shown: false })
+  })
+
+  // Except the reminder offer's close: on Android the process lives for days, and an
+  // offer closed yesterday may be asked again after a tick today.
+  it('lets a reminder offer closed on an earlier day be asked again', () => {
+    useCalendarStore.setState({ _reminderOfferClosed: true })
+
+    useCalendarStore.getState().startNewDay('2026-12-01')
+
+    expect(useCalendarStore.getState()._reminderOfferClosed).toBe(false)
   })
 })
 
@@ -498,9 +566,10 @@ describe('what the store remembers about how long somebody has been here', () =>
     expect(useCalendarStore.getState().firstOpenedAt).toBe('2020-01-01')
   })
 
-  it('gives this session to whoever asks first', () => {
+  it('gives this session to the reminder offer once it is made', () => {
+    expect(useCalendarStore.getState()._offerThisSession).toBeNull()
+
     useCalendarStore.getState().claimOffer('reminder')
-    useCalendarStore.getState().claimOffer('checkin')
 
     expect(useCalendarStore.getState()._offerThisSession).toBe('reminder')
   })
@@ -537,6 +606,80 @@ describe('what the store remembers about how long somebody has been here', () =>
     expect(persisted).toHaveProperty('feedbackInviteSeen')
     expect(persisted).not.toHaveProperty('_loggedThisSession')
     expect(persisted).not.toHaveProperty('_offerThisSession')
+  })
+})
+
+// The update pill's count (#325, lib/updatePill.ts): the version and its visits survive a
+// restart, so reopening Daylo is the next visit; which visit was counted does not.
+describe('the visits a newer version is said in the header', () => {
+  beforeEach(() => {
+    useCalendarStore.setState({
+      updateNoticeSeenFor: null,
+      updateNoticeVisits: 0,
+      _updateNoticeCountedIn: null,
+      _visit: 0,
+    })
+  })
+
+  it('counts each visit once, three at most, and starts again for a newer version', () => {
+    const { countUpdateNoticeVisit, startNoticeSession } = useCalendarStore.getState()
+    countUpdateNoticeVisit('1.6.5')
+    countUpdateNoticeVisit('1.6.5')
+    expect(useCalendarStore.getState().updateNoticeVisits).toBe(1)
+
+    startNoticeSession()
+    countUpdateNoticeVisit('1.6.5')
+    startNoticeSession()
+    countUpdateNoticeVisit('1.6.5')
+    startNoticeSession()
+    countUpdateNoticeVisit('1.6.5')
+    expect(useCalendarStore.getState()).toMatchObject({
+      updateNoticeSeenFor: '1.6.5',
+      updateNoticeVisits: 3,
+    })
+
+    countUpdateNoticeVisit('1.6.6')
+    expect(useCalendarStore.getState()).toMatchObject({
+      updateNoticeSeenFor: '1.6.6',
+      updateNoticeVisits: 1,
+    })
+  })
+
+  it('writes the version and the count to disk, and not the visit', () => {
+    const persisted = useCalendarStore.persist.getOptions().partialize!(useCalendarStore.getState())
+
+    expect(persisted).toHaveProperty('updateNoticeSeenFor')
+    expect(persisted).toHaveProperty('updateNoticeVisits')
+    expect(persisted).not.toHaveProperty('_visit')
+    expect(persisted).not.toHaveProperty('_updateNoticeCountedIn')
+  })
+
+  it('opens a copy from before the count, with the count at nothing', async () => {
+    window.dispatchEvent(new Event('pagehide'))
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ state: { updateNoticeSeenFor: '1.6.4' }, version: 0 })
+    )
+    await useCalendarStore.persist.rehydrate()
+
+    expect(useRescueStore.getState().failure).toBeNull()
+    expect(useCalendarStore.getState()).toMatchObject({
+      updateNoticeSeenFor: '1.6.4',
+      updateNoticeVisits: 0,
+    })
+  })
+
+  it('sends a count that is not a number to the rescue screen', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    window.dispatchEvent(new Event('pagehide'))
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ state: { updateNoticeVisits: 'two' }, version: 0 })
+    )
+    await useCalendarStore.persist.rehydrate()
+
+    expect(useRescueStore.getState().failure).not.toBeNull()
+    useRescueStore.setState({ failure: null })
   })
 })
 
@@ -633,6 +776,41 @@ describe('what the store remembers about the check-in', () => {
     }
   })
 
+  // From 1.3.0 to 1.5.x a line on the screen said whether the check-in was on, and
+  // checkinNoticeSeen remembered that it had been shown. The line is gone and so is the
+  // field. It never decided the default: that is whether the switch itself was stored, so
+  // a copy that carries the old field starts exactly as it would have, and it is not kept.
+  it('drops whether the line about the check-in was shown, and starts the same', async () => {
+    const cases = [
+      [{ checkinNoticeSeen: true }, 'update', false],
+      [{ checkinNoticeSeen: false }, 'update', false],
+      [{ checkinNoticeSeen: true, checkinEnabled: true }, 'decided', true],
+      [{ checkinNoticeSeen: false, checkinEnabled: false }, 'decided', false],
+    ] as const
+    for (const [stored, start, enabled] of cases) {
+      useCalendarStore.setState(useCalendarStore.getInitialState(), true)
+      // The reset is a write the storage holds back; pagehide lands it now, so it cannot
+      // land later over the value put below.
+      window.dispatchEvent(new Event('pagehide'))
+      localStorage.clear()
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ state: { activities: [], logs: [], ...stored }, version: 0 })
+      )
+
+      await useCalendarStore.persist.rehydrate()
+
+      const state = useCalendarStore.getState()
+      expect(state._checkinStart).toBe(start)
+      expect(state.checkinEnabled).toBe(enabled)
+      expect(state).not.toHaveProperty('checkinNoticeSeen')
+      expect(useCalendarStore.persist.getOptions().partialize!(state)).not.toHaveProperty(
+        'checkinNoticeSeen'
+      )
+    }
+    localStorage.clear()
+  })
+
   // Daylo 1.3 asked once whether it could check in, and kept the answer in
   // checkinOffered. It does not ask any more, so the field is gone, and a device that was
   // running a build from that week still has it on disk. Hydration must carry on around
@@ -675,5 +853,441 @@ describe('what the store remembers about the check-in', () => {
     expect(persisted).toHaveProperty('checkinEnabled')
     expect(persisted).toHaveProperty('checkinId')
     expect(persisted).toHaveProperty('checkinLastAttempt')
+  })
+})
+
+// The reminder offer's last day of use (1.6). Recorded by the phone's calendar when a tick
+// happens, not from the dates of the logs: filling in yesterday, or importing a year, is
+// not coming back.
+describe('the last day of use the reminder offer reads', () => {
+  const read = () => {
+    const { reminderLastTickDay, _tickedThisSession } = useCalendarStore.getState()
+    return { reminderLastTickDay, _tickedThisSession }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 8, 20, 0))
+    useCalendarStore.setState({
+      activities: [
+        {
+          id: 'a1',
+          name: 'Read',
+          color: '#10B981',
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        },
+        {
+          id: 'a2',
+          name: 'Run',
+          color: '#3B82F6',
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        },
+      ],
+      logs: [],
+      reminderLastTickDay: null,
+      _tickedThisSession: false,
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('records the day of a tick, and the session as one with a tick', () => {
+    useCalendarStore.getState().toggleLog('a1', '2026-10-08')
+
+    expect(read()).toEqual({
+      reminderLastTickDay: '2026-10-08',
+      _tickedThisSession: true,
+    })
+  })
+
+  // Filling in the week before is done today.
+  it("records the phone's day, not the day that was filled in", () => {
+    useCalendarStore.getState().toggleLog('a1', '2026-10-06')
+    useCalendarStore.getState().toggleLog('a2', '2026-10-07')
+
+    expect(read().reminderLastTickDay).toBe('2026-10-08')
+  })
+
+  it('moves to a later day by the phone, whatever day is ticked', () => {
+    useCalendarStore.getState().toggleLog('a1', '2026-10-08')
+    vi.setSystemTime(new Date(2026, 9, 9, 8, 0))
+    useCalendarStore.getState().toggleLog('a1', '2026-10-01')
+
+    expect(read()).toMatchObject({ reminderLastTickDay: '2026-10-09' })
+  })
+
+  it('does not count an untick', () => {
+    useCalendarStore.getState().toggleLog('a1', '2026-10-08')
+    vi.setSystemTime(new Date(2026, 9, 9, 8, 0))
+    useCalendarStore.setState({ _tickedThisSession: false })
+    useCalendarStore.getState().toggleLog('a1', '2026-10-08')
+
+    expect(read()).toEqual({
+      reminderLastTickDay: '2026-10-08',
+      _tickedThisSession: false,
+    })
+  })
+
+  // Ticking again a day that was unticked is a tick.
+  it('counts ticking an unticked day again', () => {
+    useCalendarStore.setState({
+      logs: [
+        {
+          id: 'l1',
+          activityId: 'a1',
+          date: '2026-10-07',
+          completed: false,
+          createdAt: '2026-10-07',
+        },
+      ],
+    })
+
+    useCalendarStore.getState().toggleLog('a1', '2026-10-07')
+
+    expect(read()).toEqual({ reminderLastTickDay: '2026-10-08', _tickedThisSession: true })
+  })
+
+  // Import writes activities and logs with setState (ImportModal), and nothing else.
+  it('does not count logs that arrive by import', () => {
+    useCalendarStore.setState({
+      logs: [
+        {
+          id: 'l1',
+          activityId: 'a1',
+          date: '2026-10-01',
+          completed: true,
+          createdAt: '2026-10-01',
+        },
+        {
+          id: 'l2',
+          activityId: 'a1',
+          date: '2026-10-02',
+          completed: true,
+          createdAt: '2026-10-02',
+        },
+      ],
+    })
+
+    expect(read()).toEqual({
+      reminderLastTickDay: null,
+      _tickedThisSession: false,
+    })
+  })
+
+  // The count of days the offer once waited for is gone, and is not written back.
+  it('remembers the last day and the dismissals across a restart, and not the session', () => {
+    const persisted = useCalendarStore.persist.getOptions().partialize!(useCalendarStore.getState())
+
+    expect(persisted).not.toHaveProperty('reminderTickDays')
+    expect(persisted).toHaveProperty('reminderLastTickDay')
+    expect(persisted).toHaveProperty('reminderOfferDismissals')
+    expect(persisted).toHaveProperty('reminderOfferDismissedOn')
+    expect(persisted).not.toHaveProperty('_tickedThisSession')
+    expect(persisted).not.toHaveProperty('_reminderOfferClosed')
+  })
+
+  // A copy that stored the old count does not carry it into the state: merge drops it on
+  // the way in, and what is written next is without it.
+  it('drops the old count of days on the way in', async () => {
+    useCalendarStore.setState(useCalendarStore.getInitialState(), true)
+    // The reset is a write the storage holds back; pagehide lands it now, so it cannot
+    // land later over the value put below.
+    window.dispatchEvent(new Event('pagehide'))
+    localStorage.clear()
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: { activities: [], logs: [], reminderTickDays: 2, reminderLastTickDay: '2026-11-14' },
+        version: 0,
+      })
+    )
+
+    await useCalendarStore.persist.rehydrate()
+
+    const state = useCalendarStore.getState()
+    expect(state).not.toHaveProperty('reminderTickDays')
+    expect(state.reminderLastTickDay).toBe('2026-11-14')
+    localStorage.clear()
+  })
+})
+
+describe('putting the reminder offer off', () => {
+  beforeEach(() => {
+    useCalendarStore.setState({
+      reminderOffered: false,
+      reminderOfferDismissals: 0,
+      reminderOfferDismissedOn: null,
+      _reminderOfferClosed: false,
+    })
+  })
+
+  it('records the day and closes it for the session', () => {
+    useCalendarStore.getState().dismissReminderOffer('2026-10-09')
+
+    const state = useCalendarStore.getState()
+    expect(state.reminderOfferDismissals).toBe(1)
+    expect(state.reminderOfferDismissedOn).toBe('2026-10-09')
+    expect(state._reminderOfferClosed).toBe(true)
+    expect(state.reminderOffered).toBe(false)
+  })
+
+  it('spends it the third time', () => {
+    const { dismissReminderOffer } = useCalendarStore.getState()
+    dismissReminderOffer('2026-10-09')
+    dismissReminderOffer('2026-10-10')
+    expect(useCalendarStore.getState().reminderOffered).toBe(false)
+
+    dismissReminderOffer('2026-10-11')
+
+    expect(useCalendarStore.getState().reminderOffered).toBe(true)
+  })
+})
+
+// The month the person started in is counted from their first day, and so is the year
+// they started in (lib/firstDay). Records that go when an activity is deleted, or when an
+// import replaces everything, are history that has not changed, and must not move it
+// forward: without what the store keeps of them, an old month became a partial one and its
+// figure jumped. Records that come in, by an import, can move it back. Unticking the
+// oldest day done moves it forward, on purpose (the last test here).
+describe('the first day, which records going do not move forward', () => {
+  const NOW = '2026-11-25T12:00:00.000Z'
+  const act = (id: string) => ({ id, name: id, color: '#10B981', createdAt: NOW, updatedAt: NOW })
+  const done = (activityId: string, date: string) => ({
+    id: `${activityId}-${date}`,
+    activityId,
+    date,
+    completed: true,
+    createdAt: NOW,
+  })
+  const firstDay = () => {
+    const state = useCalendarStore.getState()
+    return personFirstDay(state.firstOpenedAt, state.logs, state.firstDayKept, '2026-11-30')
+  }
+
+  beforeEach(() => {
+    // Somebody who updated in November: firstOpenedAt is the day they updated, and their
+    // records go back to October.
+    useCalendarStore.setState({
+      firstOpenedAt: '2026-11-20',
+      firstDayKept: null,
+      activities: [act('a'), act('b')],
+      logs: [done('a', '2026-10-01'), done('b', '2026-10-15'), done('b', '2026-11-21')],
+    })
+  })
+
+  it('stays where it was when an activity and its records are deleted', () => {
+    expect(firstDay()).toBe('2026-10-01')
+
+    useCalendarStore.getState().deleteActivity('a')
+
+    expect(useCalendarStore.getState().logs.map((l) => l.date)).toEqual([
+      '2026-10-15',
+      '2026-11-21',
+    ])
+    expect(firstDay()).toBe('2026-10-01')
+  })
+
+  it('stays where it was when an import replaces everything with something newer', () => {
+    useCalendarStore.getState().replaceRecords([act('c')], [done('c', '2026-11-22')])
+
+    expect(firstDay()).toBe('2026-10-01')
+  })
+
+  it('moves back when an import brings older records, replacing or merging', () => {
+    useCalendarStore.getState().replaceRecords([act('c')], [done('c', '2025-03-01')])
+    expect(firstDay()).toBe('2025-03-01')
+
+    useCalendarStore.getState().mergeRecords([act('d')], [done('d', '2024-06-01')])
+    expect(firstDay()).toBe('2024-06-01')
+  })
+
+  // Merging is the import's other way in, through the store like replacing, and with the
+  // same rule as before: a day already there for that activity is not added twice.
+  it('merges an import, skipping what is already there', () => {
+    useCalendarStore
+      .getState()
+      .mergeRecords([act('a'), act('d')], [done('a', '2026-10-01'), done('d', '2026-11-02')])
+
+    const { activities, logs } = useCalendarStore.getState()
+    expect(activities.map((a) => a.id)).toEqual(['a', 'b', 'd'])
+    expect(logs.filter((l) => l.activityId === 'a' && l.date === '2026-10-01')).toHaveLength(1)
+    expect(logs.some((l) => l.activityId === 'd' && l.date === '2026-11-02')).toBe(true)
+  })
+
+  // The other side, written down so nobody reads "it never moves forward" into it: unticking the
+  // oldest day done is the person saying it was not done, and the first day moves forward.
+  it('moves forward when the oldest day done is unticked', () => {
+    useCalendarStore.setState({ firstOpenedAt: '2026-11-25', activities: [act('a')], logs: [] })
+    useCalendarStore.getState().toggleLog('a', '2026-11-10')
+    useCalendarStore.getState().toggleLog('a', '2026-11-20')
+    expect(firstDay()).toBe('2026-11-10')
+
+    useCalendarStore.getState().toggleLog('a', '2026-11-10')
+    expect(firstDay()).toBe('2026-11-20')
+  })
+
+  // Unticking is not history going: it is the person saying the day was not done. A day
+  // ticked by mistake and unticked, kept only because it has a note, says nothing.
+  it('does not keep a day that was ticked, given a note and unticked', () => {
+    useCalendarStore.setState({ firstOpenedAt: '2026-11-25', activities: [act('a')], logs: [] })
+    const { toggleLog, updateLogNotes } = useCalendarStore.getState()
+
+    toggleLog('a', '2026-11-01')
+    updateLogNotes(useCalendarStore.getState().logs[0].id, 'by mistake')
+    toggleLog('a', '2026-11-01')
+    toggleLog('a', '2026-11-25')
+
+    expect(useCalendarStore.getState().logs.find((l) => l.date === '2026-11-01')).toMatchObject({
+      completed: false,
+      notes: 'by mistake',
+    })
+    expect(firstDay()).toBe('2026-11-25')
+  })
+
+  it('is written to disk, and a copy from before it opens without it', async () => {
+    const persisted = useCalendarStore.persist.getOptions().partialize!(useCalendarStore.getState())
+    expect(persisted).toHaveProperty('firstDayKept')
+
+    window.dispatchEvent(new Event('pagehide'))
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          activities: [act('a')],
+          logs: [done('a', '2026-10-01')],
+          firstOpenedAt: '2026-11-20',
+        },
+        version: 0,
+      })
+    )
+    await useCalendarStore.persist.rehydrate()
+
+    expect(useCalendarStore.getState().firstDayKept).toBeNull()
+    expect(firstDay()).toBe('2026-10-01')
+  })
+})
+
+// #211. Whatever asks for it, the store never ticks a day after today: a day that has not
+// happened cannot have been done. Today is the clock's, read at the moment of the tick.
+// The screen's day can only be behind the clock's, never ahead, so this line never stops
+// something the screen allows; the screens draw their own line, on their own day.
+//
+// A tick an earlier version let somebody put on a future day is left as it is, in both
+// directions: the day sheet shows it and does not let it be changed, and the store agrees.
+// It becomes an ordinary tick when its day comes.
+describe('a day that has not happened yet', () => {
+  const tick = (date: string, notes?: string) => ({
+    id: `log-${date}`,
+    activityId: 'a1',
+    date,
+    completed: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...(notes ? { notes } : {}),
+  })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 2, 10, 23, 59))
+    useCalendarStore.setState({
+      activities: [
+        {
+          id: 'a1',
+          name: 'Read',
+          color: '#10B981',
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        },
+      ],
+      logs: [],
+      reminderLastTickDay: null,
+      _tickedThisSession: false,
+      _loggedThisSession: false,
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is not ticked, and nothing about the session changes', () => {
+    useCalendarStore.getState().toggleLog('a1', '2026-03-11')
+
+    const { logs, reminderLastTickDay, _tickedThisSession, _loggedThisSession } =
+      useCalendarStore.getState()
+    expect({ logs, reminderLastTickDay, _tickedThisSession, _loggedThisSession }).toEqual({
+      logs: [],
+      reminderLastTickDay: null,
+      _tickedThisSession: false,
+      _loggedThisSession: false,
+    })
+  })
+
+  it('ticks today, up to its last minute', () => {
+    useCalendarStore.getState().toggleLog('a1', '2026-03-10')
+
+    expect(useCalendarStore.getState().logs).toMatchObject([
+      { date: '2026-03-10', completed: true },
+    ])
+  })
+
+  it('leaves a tick from an earlier version as it is', () => {
+    const old = [tick('2026-03-12'), tick('2026-04-01', 'planned')]
+    useCalendarStore.setState({ logs: old })
+
+    useCalendarStore.getState().toggleLog('a1', '2026-03-12')
+    useCalendarStore.getState().toggleLog('a1', '2026-04-01')
+
+    expect(useCalendarStore.getState().logs).toEqual(old)
+  })
+
+  it('opens up when its day comes', () => {
+    useCalendarStore.setState({ logs: [tick('2026-03-11')] })
+
+    vi.setSystemTime(new Date(2026, 2, 11, 0, 0, 1))
+    useCalendarStore.getState().toggleLog('a1', '2026-03-11')
+
+    expect(useCalendarStore.getState().logs).toEqual([])
+  })
+
+  // The screen's day and the store's are the same one (today.ts). The clock can go back,
+  // by hand or by moving west, while the screen keeps the day it shows: a tick on that day
+  // is then kept, not dropped in silence after the box has moved.
+  it("keeps a tick on the screen's day when the clock has gone back", () => {
+    vi.setSystemTime(new Date(2026, 2, 11, 0, 30))
+    const shown = renderHook(() => useToday())
+    expect(shown.result.current).toBe('2026-03-11')
+    vi.setSystemTime(new Date(2026, 2, 10, 23, 30))
+
+    useCalendarStore.getState().toggleLog('a1', '2026-03-11')
+
+    expect(useCalendarStore.getState().logs).toMatchObject([
+      { date: '2026-03-11', completed: true },
+    ])
+    shown.unmount()
+  })
+
+  it("still refuses the day after the screen's day while the screen is up", () => {
+    const shown = renderHook(() => useToday())
+    useCalendarStore.getState().toggleLog('a1', '2026-03-11')
+    expect(useCalendarStore.getState().logs).toEqual([])
+    shown.unmount()
+  })
+
+  // Imports do not go through toggleLog, and must not start judging days either: a copy
+  // made by an earlier version keeps its ticks on future days.
+  it('is kept as it is by an import, merged or replacing', () => {
+    const imported = [tick('2026-03-12'), tick('2026-05-01', 'planned')]
+    const activity = useCalendarStore.getState().activities
+
+    useCalendarStore.getState().mergeRecords(activity, imported)
+    expect(useCalendarStore.getState().logs).toEqual(imported)
+
+    useCalendarStore.setState({ logs: [] })
+    useCalendarStore.getState().replaceRecords(activity, imported)
+    expect(useCalendarStore.getState().logs).toEqual(imported)
   })
 })

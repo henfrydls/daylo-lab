@@ -1,10 +1,25 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, fireEvent, render, screen, waitForElementToBeRemoved } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from './App'
-import { useCalendarStore } from './store'
+import { STORAGE_KEY, useCalendarStore } from './store'
 import { useRescueStore } from './store/rescue'
 import { formatDate } from './lib/dates'
+import { followInputModality } from './lib/quietFocus'
+import { QUICK_LOG_ARMS_AFTER } from './components/activities/QuickLog'
+
+/** Past the moment the day's sheet ignores presses once it opens (#215). */
+const sheetArrived = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, QUICK_LOG_ARMS_AFTER + 50))
+  })
 
 const NOW = '2026-09-01T00:00:00.000Z'
 
@@ -84,10 +99,20 @@ vi.mock('./lib/checkin', async (importOriginal) => ({
   startCheckinOnNewInstall,
 }))
 
-vi.mock('./lib/feedbackInvite', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./lib/feedbackInvite')>()),
-  openMailto,
-}))
+// Real, except where a test makes the gate throw: App has to survive anything it throws.
+const inviteThrows = vi.hoisted(() => ({ yes: false }))
+
+vi.mock('./lib/feedbackInvite', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/feedbackInvite')>()
+  return {
+    ...actual,
+    openMailto,
+    shouldInviteFeedback: (input: Parameters<typeof actual.shouldInviteFeedback>[0]) => {
+      if (inviteThrows.yes) throw new RangeError('Invalid time value')
+      return actual.shouldInviteFeedback(input)
+    },
+  }
+})
 
 // The platform side of reminders is stubbed: this is about what the menu offers, not
 // about what Android does with it.
@@ -134,13 +159,16 @@ beforeEach(() => {
   sendComment.mockReset().mockResolvedValue(true)
   // The ordinary case for most of this file: a device that has run Daylo before and has
   // a decision on disk. The tests about the first launch say otherwise for themselves.
-  useCalendarStore.setState({ _checkinStart: 'decided' })
+  // This version has run here before: the pill that says what changed (#194) is
+  // App.whatsNew.test.tsx's.
+  useCalendarStore.setState({ _checkinStart: 'decided', lastVersionRan: __APP_VERSION__ })
   useCalendarStore.setState({
     activities: [],
     logs: [],
     _hasHydrated: true,
     reminderEnabled: false,
     reminderOffered: true,
+    activitiesButton: 'top',
   })
 })
 
@@ -185,6 +213,152 @@ describe('the way into settings', () => {
   })
 })
 
+// #204: the two entries of the menu were one door. "Daily reminder" now opens Settings at
+// the reminder, and the corner of an Android phone is the menu from the first frame rather
+// than a gear that turns into one when the answer about reminders arrives.
+describe('the menu on Android', () => {
+  const PHONE = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Version/4.0 wv'
+
+  function onAndroid() {
+    inTheApp.yes = true
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(PHONE)
+  }
+
+  /** Whether index.css draws the ring on it: the engine's own, or the marks quietFocus leaves. */
+  function ringed(element: HTMLElement) {
+    return (
+      (element.matches(':focus-visible') && !element.hasAttribute('data-focus-quiet')) ||
+      element.hasAttribute('data-focus-keyboard')
+    )
+  }
+
+  it('puts the focus on the reminder switch, without a ring after a tap', async () => {
+    onAndroid()
+    remindersAvailable.mockResolvedValue(true)
+    const stop = followInputModality(window)
+    render(<App />)
+    await act(async () => {})
+
+    await openTheMenu()
+    await userEvent.click(screen.getByText('Daily reminder'))
+
+    const toggle = await screen.findByTestId('reminder-switch')
+    await waitFor(() => expect(document.activeElement).toBe(toggle))
+    expect(ringed(toggle)).toBe(false)
+    stop()
+  })
+
+  it('gives the reminder switch the ring when it was chosen with the keyboard', async () => {
+    onAndroid()
+    remindersAvailable.mockResolvedValue(true)
+    const stop = followInputModality(window)
+    render(<App />)
+    await act(async () => {})
+
+    screen.getAllByLabelText('More options')[0].closest('button')!.focus()
+    await userEvent.keyboard('{Enter}')
+    // The first entry is the reminder: there is no update waiting here.
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+
+    const toggle = await screen.findByTestId('reminder-switch')
+    await waitFor(() => expect(document.activeElement).toBe(toggle))
+    expect(ringed(toggle)).toBe(true)
+    stop()
+  })
+
+  it('leaves the focus alone when Settings is what was chosen', async () => {
+    onAndroid()
+    remindersAvailable.mockResolvedValue(true)
+    render(<App />)
+    await act(async () => {})
+
+    await openTheMenu()
+    await userEvent.click(screen.getByText('Settings'))
+
+    const toggle = await screen.findByTestId('reminder-switch')
+    // Long enough for the reminder's way in to have done its work, were it to.
+    await act(async () => {})
+    expect(document.activeElement).not.toBe(toggle)
+  })
+
+  // A tap focuses the entry, the trap notes it as what opened Settings, and the menu takes
+  // it out of the page a moment later: with nowhere to go back to, the focus fell on <body>
+  // and a screen reader started again from the top of the page.
+  it.each(['Daily reminder', 'Settings'])(
+    'gives the focus back to the menu, without a ring, when Settings opened by a tap on %s closes',
+    async (entry) => {
+      onAndroid()
+      remindersAvailable.mockResolvedValue(true)
+      const stop = followInputModality(window)
+      render(<App />)
+      await act(async () => {})
+      const trigger = screen.getAllByLabelText('More options')[0].closest('button')!
+
+      await openTheMenu()
+      await userEvent.click(screen.getAllByText(entry)[0])
+      await screen.findByTestId('reminder-switch')
+      // Past the moment the menu takes its entries out of the page.
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+      await userEvent.click(screen.getByTestId('settings-close'))
+
+      await waitFor(() => expect(document.activeElement).toBe(trigger))
+      expect(ringed(trigger)).toBe(false)
+      stop()
+    }
+  )
+
+  it('gives the focus back to the menu with the ring when it was all done with the keyboard', async () => {
+    onAndroid()
+    remindersAvailable.mockResolvedValue(true)
+    const stop = followInputModality(window)
+    render(<App />)
+    await act(async () => {})
+    const trigger = screen.getAllByLabelText('More options')[0].closest('button')!
+
+    trigger.focus()
+    await userEvent.keyboard('{Enter}')
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+    await screen.findByTestId('reminder-switch')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+    expect(ringed(trigger)).toBe(true)
+    stop()
+  })
+
+  it('is the menu from the first frame, before anything has said there are reminders', () => {
+    onAndroid()
+    remindersAvailable.mockReturnValue(new Promise(() => {}))
+    render(<App />)
+
+    expect(screen.getAllByLabelText('More options').length).toBeGreaterThan(0)
+    expect(screen.queryAllByTestId('settings-button')).toHaveLength(0)
+  })
+
+  it('keeps the menu and drops the entry when there turn out to be no reminders', async () => {
+    onAndroid()
+    remindersAvailable.mockResolvedValue(false)
+    render(<App />)
+    await act(async () => {})
+
+    await openTheMenu()
+
+    expect(screen.queryByText('Daily reminder')).not.toBeInTheDocument()
+    await userEvent.click(screen.getAllByText('Settings')[0])
+    expect(await screen.findByTestId('settings')).toBeInTheDocument()
+  })
+
+  it('is still the gear in the desktop app, where there is never a reminder', () => {
+    inTheApp.yes = true
+    remindersAvailable.mockReturnValue(new Promise(() => {}))
+    render(<App />)
+
+    expect(screen.queryAllByLabelText('More options')).toHaveLength(0)
+    expect(screen.getAllByTestId('settings-button').length).toBeGreaterThan(0)
+  })
+})
+
 // Import used to be three levels down, behind the gear and Settings, on the one day it
 // matters: the first day of a reinstalled app, which looks exactly like a new one.
 describe('the way into import from an empty app', () => {
@@ -192,7 +366,7 @@ describe('the way into import from an empty app', () => {
     render(<App />)
     await act(async () => {})
 
-    await userEvent.click(screen.getByRole('button', { name: 'Import your backup.' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Import your backup' }))
 
     expect(await screen.findByRole('dialog', { name: 'Import Data' })).toBeInTheDocument()
     expect(screen.queryByTestId('settings')).not.toBeInTheDocument()
@@ -225,7 +399,7 @@ describe('the way into import from an empty app', () => {
     render(<App />)
     await act(async () => {})
 
-    await userEvent.click(screen.getByRole('button', { name: 'Import your backup.' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Import your backup' }))
     const dialog = await screen.findByRole('dialog', { name: 'Import Data' })
     await userEvent.upload(dialog.querySelector('input[type="file"]') as HTMLInputElement, backup())
     await userEvent.click(await screen.findByRole('button', { name: /Import Data/ }))
@@ -233,7 +407,8 @@ describe('the way into import from an empty app', () => {
 
     await act(async () => {})
     expect(useCalendarStore.getState().activities).toHaveLength(1)
-    expect(screen.queryByRole('button', { name: 'Import your backup.' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Import your backup' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('first-day-door')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(screen.getByTestId('month-title-button'))
   })
 
@@ -244,7 +419,7 @@ describe('the way into import from an empty app', () => {
     render(<App />)
     await act(async () => {})
 
-    const line = screen.getByRole('button', { name: 'Import your backup.' })
+    const line = screen.getByRole('button', { name: 'Import your backup' })
     fireEvent.click(line)
     await screen.findByRole('dialog', { name: 'Import Data' })
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -257,16 +432,248 @@ describe('the way into import from an empty app', () => {
   // to reveal, and in Year that neighbour is an empty Month with its own line. It keeps
   // the line so the neighbour is as tall as it will be once it arrives, and it is inert:
   // hidden from screen readers and out of reach of the keyboard and the finger.
+  // Year has its own door and line now. The Month drawn hidden beside it keeps the same
+  // markup, so it is as tall as it will be once it arrives, but without the test ids: one
+  // of each on the page, the one that works. The hidden one is inert and out of reach.
   it('keeps the line in the hidden month beside Year out of reach', async () => {
     useCalendarStore.setState({ currentView: 'year' })
     render(<App />)
     await act(async () => {})
 
-    const lines = document.querySelectorAll('[data-testid="month-empty-import"]')
-    expect(lines).toHaveLength(1)
-    expect(lines[0].closest('[inert]')).not.toBeNull()
-    expect(lines[0].closest('[aria-hidden="true"]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Import your backup.' })).not.toBeInTheDocument()
+    for (const id of ['month-empty-import', 'first-day-door', 'month-empty-state']) {
+      const found = document.querySelectorAll(`[data-testid="${id}"]`)
+      expect(found, id).toHaveLength(1)
+      expect(found[0].closest('[inert]'), id).toBeNull()
+    }
+    const hidden = document.querySelector('[inert]')!
+    expect(hidden.textContent).toContain('Used Daylo before? Import your backup')
+    expect(hidden.closest('[aria-hidden="true"]')).not.toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Import your backup' })).toHaveLength(1)
+  })
+
+  it('leaves focus on the year after an import from the door in Year', async () => {
+    useCalendarStore.setState({ currentView: 'year' })
+    render(<App />)
+    await act(async () => {})
+
+    await userEvent.click(screen.getByRole('button', { name: 'Import your backup' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Import Data' })
+    await userEvent.upload(dialog.querySelector('input[type="file"]') as HTMLInputElement, backup())
+    await userEvent.click(await screen.findByRole('button', { name: /Import Data/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Import' }))
+
+    await act(async () => {})
+    expect(useCalendarStore.getState().activities).toHaveLength(1)
+    expect(document.activeElement).toHaveAttribute('data-testid', 'year-title')
+  })
+})
+
+describe('the first day', () => {
+  // The day sheet opened here would otherwise stay open into the next test, where it holds
+  // back everything that waits for it.
+  afterEach(() => {
+    useCalendarStore.setState({ selectedDate: null })
+  })
+
+  const habit = {
+    id: 'a1',
+    name: 'Exercise',
+    color: '#10B981',
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+  }
+
+  // The way into the activities is at the top now (#209), outlined and not green, and it is
+  // there with nothing to manage too: the door stays the one green thing to press. What it
+  // no longer has is the round green button in the corner.
+  it('has the Activities button at the top, and no round one, with no activities', async () => {
+    render(<App />)
+    await act(async () => {})
+
+    const button = screen.getByTestId('fab-button')
+    expect(button).toHaveAccessibleName('Activities')
+    expect(screen.getByTestId('app-bar')).toContainElement(button)
+    expect(screen.queryByRole('button', { name: 'Open activities panel' })).toBeNull()
+    expect(screen.getAllByTestId('first-day-door').length).toBeGreaterThan(0)
+  })
+
+  it('has the floating button once there is an activity', async () => {
+    useCalendarStore.setState({ activities: [habit] })
+    render(<App />)
+    await act(async () => {})
+
+    expect(screen.getByTestId('fab-button')).toBeInTheDocument()
+    expect(screen.queryByTestId('first-day-door')).not.toBeInTheDocument()
+  })
+
+  it('goes from the door to a logged today, with nothing in the header yet', async () => {
+    render(<App />)
+    await act(async () => {})
+
+    const door = screen
+      .getAllByTestId('first-day-door')
+      .find((node) => node.closest('[inert]') === null)!
+    await userEvent.click(door)
+    const input = await screen.findByTestId('quicklog-new-activity-input')
+    await waitFor(() => expect(input).toHaveFocus())
+    await userEvent.type(input, 'Read')
+    await sheetArrived()
+    await userEvent.click(screen.getByTestId('quicklog-add-activity'))
+
+    expect(screen.getByTestId('first-day-line')).toHaveTextContent(
+      'Today is in. Log it again tomorrow.'
+    )
+    const today = formatDate(new Date())
+    expect(useCalendarStore.getState().logs.filter((l) => l.date === today)).toHaveLength(1)
+    expect(screen.queryByTestId('first-day-door')).not.toBeInTheDocument()
+    expect(screen.getByTestId('fab-button')).toBeInTheDocument()
+
+    // One day is not a run yet: the pill waits for the second.
+    expect(screen.queryAllByTestId('streak-chip')).toHaveLength(0)
+  })
+
+  // The morning after a single day there is still no run to show. The hollow ember that
+  // used to sit in the header here is gone; the Today bar is what says what today would make.
+  it('shows no pill on the second morning, and the bar says what today would make', async () => {
+    const yesterday = new Date()
+    yesterday.setDate(yesterday.getDate() - 1)
+    const date = formatDate(yesterday)
+    useCalendarStore.setState({
+      activities: [habit],
+      logs: [{ id: 'l1', activityId: 'a1', date, completed: true, createdAt: date }],
+    })
+    render(<App />)
+    await act(async () => {})
+
+    expect(screen.queryAllByTestId('streak-chip')).toHaveLength(0)
+    expect(screen.getAllByTestId('today-bar-line')[0]).toHaveTextContent(
+      'Log today to make 2 days in a row'
+    )
+  })
+
+  // And from the second day in a row it is there, at both widths, lit with today in.
+  it('shows the pill from two days in a row', async () => {
+    const yesterday = new Date()
+    yesterday.setDate(yesterday.getDate() - 1)
+    const before = formatDate(yesterday)
+    const today = formatDate(new Date())
+    useCalendarStore.setState({
+      activities: [habit],
+      logs: [before, today].map((date) => ({
+        id: date,
+        activityId: 'a1',
+        date,
+        completed: true,
+        createdAt: date,
+      })),
+    })
+    render(<App />)
+    await act(async () => {})
+
+    const chips = screen.getAllByTestId('streak-chip')
+    expect(chips).toHaveLength(2)
+    expect(chips[0]).toHaveTextContent(/^2 days$/)
+    expect(chips[0].querySelector('[data-testid="streak-flame"]')).toHaveAttribute(
+      'data-lit',
+      'true'
+    )
+  })
+
+  // The button stays: the row of the activity just deleted, with its Undo, is in the panel
+  // it opens (#209, and the review of #317).
+  it('brings the door back, and keeps the button, when the last activity goes', async () => {
+    useCalendarStore.setState({ activities: [habit] })
+    render(<App />)
+    await act(async () => {})
+
+    act(() => useCalendarStore.getState().deleteActivity('a1'))
+
+    expect(screen.getAllByTestId('first-day-door').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('fab-button')).toHaveAccessibleName('Activities')
+  })
+})
+
+describe('the activities button, at the top or in the corner (#209)', () => {
+  const habit = {
+    id: 'a1',
+    name: 'Exercise',
+    color: '#10B981',
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+  }
+  const corner = () => screen.queryByRole('button', { name: 'Open activities panel' })
+  /** The white card the calendar is drawn in. */
+  const card = () => screen.getByTestId('calendar-card')
+
+  for (const activities of [[], [habit]]) {
+    const some = activities.length > 0 ? 'with an activity' : 'with no activities'
+
+    it(`has one button, in the top bar, for somebody who never chose, ${some}`, async () => {
+      useCalendarStore.setState({ activities })
+      render(<App />)
+      await act(async () => {})
+
+      const buttons = screen.getAllByTestId('fab-button')
+      expect(buttons).toHaveLength(1)
+      expect(buttons[0]).toHaveAccessibleName('Activities')
+      expect(screen.getByTestId('app-bar')).toContainElement(buttons[0])
+      expect(buttons[0]).toHaveClass('lg:hidden', 'min-h-[44px]')
+      expect(buttons[0].className).not.toMatch(/sm:min-h-0/)
+      expect(corner()).toBeNull()
+      expect(card().className).not.toMatch(/\bpb-16\b/)
+    })
+
+    it(`has one button, in the corner, for somebody who chose it, ${some}`, async () => {
+      useCalendarStore.setState({ activities, activitiesButton: 'floating' })
+      render(<App />)
+      await act(async () => {})
+
+      const buttons = screen.getAllByTestId('fab-button')
+      expect(buttons).toHaveLength(1)
+      expect(buttons[0]).toBe(corner())
+      expect(screen.getByTestId('app-bar')).not.toContainElement(buttons[0])
+      expect(screen.queryByRole('button', { name: 'Activities' })).toBeNull()
+      // And 64px under the calendar, below lg only, so scrolled to the end the last row of
+      // days is clear of the button.
+      expect(card()).toHaveClass('pb-16', 'lg:pb-0')
+    })
+  }
+
+  it('opens the panel from the top', async () => {
+    useCalendarStore.setState({ activities: [habit] })
+    render(<App />)
+    await act(async () => {})
+
+    const button = screen.getByRole('button', { name: 'Activities' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(await screen.findByRole('dialog', { name: 'Activities and statistics' })).toBeVisible()
+  })
+
+  it('draws a place from a later build at the top', async () => {
+    useCalendarStore.setState({ activitiesButton: 'sidebar' })
+    render(<App />)
+    await act(async () => {})
+
+    expect(screen.getByTestId('fab-button')).toHaveAccessibleName('Activities')
+    expect(corner()).toBeNull()
+  })
+
+  it('moves the button as the place is chosen in Settings', async () => {
+    useCalendarStore.setState({ activities: [habit] })
+    render(<App />)
+    await act(async () => {})
+    await openSettings()
+
+    await userEvent.click(screen.getByRole('radio', { name: 'Bottom corner' }))
+    expect(screen.getAllByTestId('fab-button')).toHaveLength(1)
+    expect(corner()).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('radio', { name: 'At the top' }))
+    expect(screen.getAllByTestId('fab-button')).toHaveLength(1)
+    expect(corner()).toBeNull()
+    expect(screen.getByTestId('fab-button')).toHaveAccessibleName('Activities')
   })
 })
 
@@ -391,8 +798,6 @@ describe('the question, in the app', () => {
       reminderOffered: true,
       checkinEnabled: false,
       checkinId: null,
-      checkinNoticeSeen: true,
-      _checkinNoticeShown: false,
       _checkinStart: 'decided',
     })
   }
@@ -435,6 +840,20 @@ describe('the question, in the app', () => {
     await userEvent.click(screen.getByTestId('settings-feedback'))
 
     expect(sendShown).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'menu')
+  })
+
+  // The launch that updates from before the check-in used to put a line about it on the
+  // screen, and the invitation waited for that line for the rest of the session. The line
+  // is gone, so there is nothing to wait for.
+  it('opens by itself on the launch that updates, with nothing ahead of it', async () => {
+    pastTheGate()
+    useCalendarStore.setState({ _checkinStart: 'update' })
+
+    render(<App />)
+    await act(async () => {})
+
+    expect(await screen.findByTestId('feedback-rating')).toBeInTheDocument()
+    expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
   })
 
   it('opens by itself once the gate is past, and says so', async () => {
@@ -677,136 +1096,457 @@ describe('when the daily check-in is attempted', () => {
   })
 })
 
-// On by default for a new installation, and the line is what makes that honest: it is on
-// the screen in the same launch that starts sending, before anything has to be tapped.
+// On by default for a new installation and off for somebody updating, as before. What
+// changed is that neither launch puts a line about it on the screen: the switch and what
+// it sends are in the menu, and that is the whole of it.
 describe('the check-in on a device that has never had Daylo', () => {
   beforeEach(() => {
     checkinFields.mockResolvedValue({ version: '1.3.0', os: 'android', source: 'apk' })
     useCalendarStore.setState({
       _checkinStart: 'new',
       checkinEnabled: false,
-      checkinNoticeSeen: false,
-      _checkinNoticeShown: false,
       _offerThisSession: null,
       reminderOffered: true,
     })
   })
 
-  it('turns it on at the first launch, and says so', async () => {
+  it('turns it on at the first launch, and puts nothing about it on the screen', async () => {
     render(<App />)
     await act(async () => {})
 
     expect(startCheckinOnNewInstall).toHaveBeenCalled()
     expect(sendCheckinIfDue).not.toHaveBeenCalled()
-    expect(await screen.findByTestId('checkin-notice')).toHaveTextContent(
-      'Anonymous check-in is on.'
-    )
-  })
-
-  it('says it once: the line is marked as seen while it is on screen', async () => {
-    render(<App />)
-    await act(async () => {})
-    await screen.findByTestId('checkin-notice')
-
-    expect(useCalendarStore.getState().checkinNoticeSeen).toBe(true)
-    // And still there, because the flag it just set is the one the condition reads.
-    expect(screen.getByTestId('checkin-notice')).toBeInTheDocument()
+    expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
+    expect(screen.queryByText(/check-in/i)).not.toBeInTheDocument()
   })
 })
 
-// Somebody updating installed Daylo when it said it sent nothing anywhere. That promise
-// is not withdrawn behind their back.
+// Somebody updating installed Daylo when it said it sent nothing anywhere, so it stays off
+// for them. Nothing on the screen says so either: the switch is in the menu.
 describe('the check-in on a device updating from an earlier version', () => {
   beforeEach(() => {
     checkinFields.mockResolvedValue({ version: '1.3.0', os: 'android', source: 'apk' })
     useCalendarStore.setState({
       _checkinStart: 'update',
       checkinEnabled: false,
-      checkinNoticeSeen: false,
-      _checkinNoticeShown: false,
       _offerThisSession: null,
       reminderOffered: true,
     })
   })
 
-  it('leaves it off and invites instead', async () => {
+  it('leaves it off, and puts nothing about it on the screen', async () => {
     render(<App />)
     await act(async () => {})
 
     expect(startCheckinOnNewInstall).not.toHaveBeenCalled()
     expect(sendCheckinIfDue).toHaveBeenCalled()
-    // What a phone shows of this line is the first three words and the link, so those
-    // three words are the ones that have to be true.
-    const notice = await screen.findByTestId('checkin-notice')
-    expect(notice).toHaveTextContent('Anonymous check-in is off.')
-    expect(notice).toHaveTextContent('See and turn on')
     expect(useCalendarStore.getState().checkinEnabled).toBe(false)
-  })
-
-  it('says nothing to somebody who already decided', async () => {
-    useCalendarStore.setState({ _checkinStart: 'decided' })
-    render(<App />)
-    await act(async () => {})
-
     expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
-  })
-
-  it('says nothing again once it has been seen', async () => {
-    useCalendarStore.setState({ checkinNoticeSeen: true })
-    render(<App />)
-    await act(async () => {})
-
-    expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
+    expect(screen.queryByText(/check-in/i)).not.toBeInTheDocument()
   })
 })
 
-// The launch the line exists for is the first one, and on Android that is exactly the
-// launch where the reminder offer is owed and cannot be put yet, because there are no
-// habits to be reminded about. A line that queued behind it would be a new installation
-// sending its first check-in and saying nothing, which is the one thing this default is
-// not allowed to do.
-describe('the line and the reminder, on a new Android installation', () => {
+// The first launch of a new Android installation is the one where the reminder is owed
+// and cannot be put yet, because there are no habits to be reminded about. Once there is
+// one and it has been ticked, the offer comes, with nothing about the check-in before it
+// or under it.
+describe('the reminder offer on a new Android installation', () => {
   beforeEach(() => {
     checkinFields.mockResolvedValue({ version: '1.3.0', os: 'android', source: 'apk' })
     remindersAvailable.mockResolvedValue(true)
     useCalendarStore.setState({
       _checkinStart: 'new',
       checkinEnabled: false,
-      checkinNoticeSeen: false,
-      _checkinNoticeShown: false,
       _offerThisSession: null,
       // Owed from this launch, and unanswerable: no habits exist yet.
       reminderOffered: false,
       activities: [],
+      // A session flag an earlier test leaves set. With it the feedback question is open,
+      // and the reminder offer rightly waits for it.
+      _feedbackAsked: false,
     })
   })
 
-  it('shows on the first launch, before there is anything to be reminded about', async () => {
+  it('is asked once there is a habit and a tick, with no line about the check-in', async () => {
     render(<App />)
     await act(async () => {})
+    expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
 
-    expect(await screen.findByTestId('checkin-notice')).toBeInTheDocument()
-    expect(useCalendarStore.getState().checkinNoticeSeen).toBe(true)
-  })
-
-  it('stays while the reminder is asked, and after it is answered', async () => {
-    render(<App />)
-    await act(async () => {})
-    await screen.findByTestId('checkin-notice')
-
-    // A first habit exists, so the reminder can finally ask. Its modal opens over the
-    // line, which is allowed: one is a question, the other is a statement.
     await act(async () => {
       useCalendarStore.setState({
         activities: [{ id: 'a1', name: 'Read', color: '#10B981', createdAt: NOW, updatedAt: NOW }],
+        logs: ['2026-10-08', '2026-10-09'].map((date) => ({
+          id: date,
+          activityId: 'a1',
+          date,
+          completed: true,
+          createdAt: NOW,
+        })),
+        reminderLastTickDay: '2026-10-09',
+        _tickedThisSession: true,
+        _loggedThisSession: true,
       })
     })
     expect(await screen.findByText('Remind me each evening?')).toBeInTheDocument()
-    expect(screen.getByTestId('checkin-notice')).toBeInTheDocument()
+    expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByText('Not now'))
     await act(async () => {})
 
-    expect(screen.getByTestId('checkin-notice')).toBeInTheDocument()
+    expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
+    expect(screen.queryByText(/check-in/i)).not.toBeInTheDocument()
+  })
+})
+
+// The day sheet, for real: selectedDate through App, not a canAsk handed in by a test.
+describe('the reminder offer and the day sheet', () => {
+  it('waits for the day sheet to close', async () => {
+    remindersAvailable.mockResolvedValue(true)
+    useCalendarStore.setState({
+      activities: [{ id: 'a1', name: 'Read', color: '#10B981', createdAt: NOW, updatedAt: NOW }],
+      logs: [],
+      reminderOffered: false,
+      reminderLastTickDay: '2026-10-09',
+      reminderOfferDismissals: 0,
+      reminderOfferDismissedOn: null,
+      _tickedThisSession: true,
+      _reminderOfferClosed: false,
+      _offerThisSession: null,
+      selectedDate: '2026-10-09',
+    })
+    render(<App />)
+    await act(async () => {})
+    await act(async () => {})
+
+    expect(screen.queryByText('Remind me each evening?')).not.toBeInTheDocument()
+
+    await act(async () => {
+      useCalendarStore.setState({ selectedDate: null })
+    })
+
+    expect(await screen.findByText('Remind me each evening?')).toBeInTheDocument()
+  })
+
+  // The feedback question is not in the day sheet's way and is not opened by App's
+  // sheets: it waits on its own condition, and the offer waits for it.
+  it('waits while the feedback question is open', async () => {
+    checkinFields.mockResolvedValue({ version: '1.3.0', os: 'android', source: 'apk' })
+    remindersAvailable.mockResolvedValue(true)
+    useCalendarStore.setState({
+      activities: [{ id: 'a1', name: 'Read', color: '#10B981', createdAt: NOW, updatedAt: NOW }],
+      reminderOffered: false,
+      reminderLastTickDay: '2026-10-09',
+      reminderOfferDismissals: 0,
+      reminderOfferDismissedOn: null,
+      _tickedThisSession: true,
+      _reminderOfferClosed: false,
+      _offerThisSession: null,
+      selectedDate: null,
+      _feedbackAsked: true,
+    })
+    render(<App />)
+
+    expect(await screen.findByTestId('feedback-rating')).toBeInTheDocument()
+    await act(async () => {})
+    expect(screen.queryByText('Remind me each evening?')).not.toBeInTheDocument()
+  })
+})
+
+describe('the streak in the header', () => {
+  const fourDaysRunning = () => {
+    const today = new Date()
+    const logs = [1, 2, 3, 4].map((back) => {
+      const day = new Date(today)
+      day.setDate(day.getDate() - back)
+      const date = formatDate(day)
+      return { id: `l${back}`, activityId: 'a1', date, completed: true, createdAt: date }
+    })
+    useCalendarStore.setState({
+      activities: [
+        {
+          id: 'a1',
+          name: 'Exercise',
+          color: '#10B981',
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        },
+      ],
+      logs,
+    })
+  }
+
+  // The one that would have caught the fault: the chip mounted only in the group that the
+  // phone shows, so at desktop width there was no chip at all. With the Statistics tile
+  // gone in this version, that leaves 107 of the 115 copies with the streak nowhere. A
+  // screenshot of a phone says nothing about it.
+  it('is in both of the header groups, so neither width is left without it', async () => {
+    fourDaysRunning()
+    render(<App />)
+    await act(async () => {})
+
+    const chips = screen.getAllByTestId('streak-chip')
+
+    expect(chips).toHaveLength(2)
+    // The chip sits in its own box (the sheet hangs from it), inside the header group.
+    const group = (chip: HTMLElement) => chip.parentElement?.parentElement?.className ?? ''
+    expect(chips.filter((chip) => group(chip).includes('sm:hidden'))).toHaveLength(1)
+    expect(chips.filter((chip) => group(chip).includes('sm:flex'))).toHaveLength(1)
+  })
+
+  it('says the run, and that today is still open', async () => {
+    fourDaysRunning()
+    render(<App />)
+    await act(async () => {})
+
+    expect(screen.getAllByTestId('streak-chip')[0]).toHaveAccessibleName(
+      '4 days in a row, today not logged yet. Show your streak'
+    )
+  })
+
+  // The rule that lived in the Statistics tile until 1.6: the number is today's, whatever
+  // year is being looked at. The panel had it wrong once, because it read only the selected
+  // year and a run through the new year was cut in half by the calendar. The chip is not
+  // handed a year at all, and this test is what says it stays that way.
+  it('says the same run whatever year is on screen', async () => {
+    fourDaysRunning()
+    useCalendarStore.setState({ selectedYear: 2024 })
+    render(<App />)
+    await act(async () => {})
+
+    expect(screen.getAllByTestId('streak-chip')[0]).toHaveAccessibleName(
+      '4 days in a row, today not logged yet. Show your streak'
+    )
+  })
+
+  // The other half of the same rule, and the one the tile's own test used to hold: a run
+  // that began in December is still one run on 2 January. Only the date is faked, so the
+  // rest of the app keeps its real timers.
+  it('carries a run across the new year', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2027, 0, 2, 12))
+    try {
+      useCalendarStore.setState({
+        selectedYear: 2027,
+        selectedMonth: 0,
+        activities: [
+          {
+            id: 'a1',
+            name: 'Exercise',
+            color: '#10B981',
+            createdAt: '2026-01-01',
+            updatedAt: '2026-01-01',
+          },
+        ],
+        logs: ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'].map((date) => ({
+          id: date,
+          activityId: 'a1',
+          date,
+          completed: true,
+          createdAt: date,
+        })),
+      })
+      render(<App />)
+      await act(async () => {})
+
+      expect(screen.getAllByTestId('streak-chip')[0]).toHaveAccessibleName(
+        '4 days in a row, today included. Show your streak'
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('is nowhere at all when there is no run', async () => {
+    render(<App />)
+    await act(async () => {})
+
+    expect(screen.queryAllByTestId('streak-chip')).toHaveLength(0)
+  })
+
+  // Each group opens its own surface: the phone's a sheet from the bottom edge, the wide
+  // screen's a panel hanging from the chip.
+  it('opens the sheet from the phone chip and the panel from the desktop one', async () => {
+    fourDaysRunning()
+    render(<App />)
+    await act(async () => {})
+    const [phone, desktop] = screen.getAllByTestId('streak-chip')
+
+    await userEvent.click(phone)
+    expect(screen.getByTestId('streak-sheet')).toHaveTextContent('Your streak')
+    expect(screen.getByTestId('streak-tile-best')).toHaveTextContent('4 days')
+    expect(screen.getByTestId('streak-tile-best')).toHaveTextContent('Your best ever')
+    expect(screen.queryByTestId('streak-panel')).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('streak-sheet')).not.toBeInTheDocument())
+
+    await userEvent.click(desktop)
+    expect(screen.getByTestId('streak-panel')).toHaveTextContent('Today is not logged yet.')
+    expect(screen.queryByTestId('streak-sheet')).not.toBeInTheDocument()
+  })
+
+  // The reminder's offer reads useOpenDialogs, and the sheet counts itself there.
+  it('keeps the reminder offer back while the sheet is open', async () => {
+    fourDaysRunning()
+    remindersAvailable.mockResolvedValue(true)
+    useCalendarStore.setState({
+      reminderOffered: false,
+      reminderLastTickDay: '2026-10-09',
+      reminderOfferDismissals: 0,
+      reminderOfferDismissedOn: null,
+      _tickedThisSession: false,
+      _reminderOfferClosed: false,
+      _offerThisSession: null,
+      selectedDate: null,
+    })
+    render(<App />)
+    await act(async () => {})
+    await userEvent.click(screen.getAllByTestId('streak-chip')[0])
+
+    await act(async () => {
+      useCalendarStore.setState({ _tickedThisSession: true })
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    expect(screen.queryByText('Remind me each evening?')).not.toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    expect(await screen.findByText('Remind me each evening?')).toBeInTheDocument()
+  })
+
+  // App holds the feedback question back while the sheet is up, as it does for the day
+  // sheet, and it opens once the sheet is closed.
+  it('keeps the feedback question back while the panel is open', async () => {
+    fourDaysRunning()
+    checkinFields.mockResolvedValue({ version: '1.3.0', os: 'windows', source: 'msi' })
+    // Nothing else that would put the question: only the ask below. And a new session:
+    // the reminder offer made in an earlier test would otherwise have it (#326).
+    useCalendarStore.setState({
+      selectedDate: null,
+      feedbackInviteSeen: true,
+      _feedbackAsked: false,
+      _offerThisSession: null,
+    })
+    render(<App />)
+    await act(async () => {})
+    expect(screen.queryByTestId('feedback-rating')).not.toBeInTheDocument()
+    await userEvent.click(screen.getAllByTestId('streak-chip')[1])
+    expect(screen.getByTestId('streak-panel')).toBeInTheDocument()
+
+    await act(async () => {
+      useCalendarStore.setState({ _feedbackAsked: true })
+    })
+    // The question is a lazy chunk, so a single tick proves nothing: give it the time it
+    // takes to arrive once it is allowed.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    expect(screen.queryByTestId('feedback-rating')).not.toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    expect(await screen.findByTestId('feedback-rating')).toBeInTheDocument()
+  })
+})
+
+/**
+ * Somebody whose stored logs carry a createdAt that `new Date` reads and parseISO does not,
+ * or reads as another day. Every import let that in, the app opened as usual, and the first
+ * tick threw a RangeError from the invitation's gate. App's own render is outside the
+ * ErrorBoundary, so the whole window went white, on the gesture the app is for. Driven from
+ * the disk, through hydration, as somebody with that data opens the app.
+ */
+describe('a log stored with a date the app did not write', () => {
+  const day = (back: number) => {
+    const d = new Date()
+    d.setDate(d.getDate() - back)
+    return d
+  }
+
+  const openWith = async (createdAt: string) => {
+    // Whatever the store still has waiting to write goes to the disk now, through the
+    // flush the app itself has for pagehide, so the seed below is what hydration reads.
+    window.dispatchEvent(new Event('pagehide'))
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          activities: [
+            { id: 'a1', name: 'Read', color: '#10B981', createdAt: NOW, updatedAt: NOW },
+          ],
+          logs: [
+            { id: 'old', activityId: 'a1', date: formatDate(day(7)), completed: true, createdAt },
+          ],
+          firstOpenedAt: formatDate(day(7)),
+          feedbackInviteSeen: false,
+          reminderOffered: true,
+          checkinEnabled: false,
+          checkinId: null,
+        },
+        version: 0,
+      })
+    )
+    await useCalendarStore.persist.rehydrate()
+    render(<App />)
+    await act(async () => {})
+  }
+
+  const tick = () =>
+    act(async () => {
+      useCalendarStore.getState().toggleLog('a1', formatDate(day(0)))
+    })
+
+  const storedCreatedAt = async () => {
+    await waitFor(() => {
+      const logs = JSON.parse(localStorage.getItem(STORAGE_KEY)!).state.logs
+      expect(logs).toHaveLength(2)
+    })
+    return JSON.parse(localStorage.getItem(STORAGE_KEY)!).state.logs[0].createdAt
+  }
+
+  beforeEach(() => {
+    inTheApp.yes = true
+    checkinFields.mockResolvedValue({ version: '1.3.0', os: 'linux', source: 'deb' })
+    openMailto.mockReset().mockResolvedValue('opened')
+    inviteThrows.yes = false
+    useRescueStore.setState({ failure: null })
+    useCalendarStore.setState({
+      _loggedThisSession: false,
+      _feedbackAsked: false,
+      _offerThisSession: null,
+      selectedDate: null,
+    })
+  })
+
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    localStorage.clear()
+  })
+
+  it.each(['2026/11/01', 'Sun Nov 01 2026', '1', '12', '2026-02-30'])(
+    'with %j, opens, takes a tick, and leaves the value on the disk as it was',
+    async (createdAt) => {
+      await openWith(createdAt)
+
+      expect(screen.queryByTestId('could-not-open')).not.toBeInTheDocument()
+      expect(screen.getAllByTestId('month-title-button').length).toBeGreaterThan(0)
+
+      await tick()
+
+      expect(screen.getAllByTestId('month-title-button').length).toBeGreaterThan(0)
+      // Past the week by firstOpenedAt alone, so the question comes as it would for
+      // anybody; the record whose date does not read simply does not count.
+      expect(await screen.findByTestId('feedback-rating')).toBeInTheDocument()
+      expect(useCalendarStore.getState().logs[0]).toMatchObject({ id: 'old', createdAt })
+      expect(await storedCreatedAt()).toBe(createdAt)
+    }
+  )
+
+  // The guard that closes the whole class, not only the dates above: whatever the gate
+  // throws, the app stays on the screen and the question is simply not asked.
+  it('stays on the screen when the gate itself throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await openWith(new Date().toISOString())
+    inviteThrows.yes = true
+
+    await tick()
+
+    expect(screen.getAllByTestId('month-title-button').length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('feedback-rating')).not.toBeInTheDocument()
   })
 })

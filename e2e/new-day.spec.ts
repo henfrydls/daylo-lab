@@ -1,4 +1,5 @@
-import { test, expect, devices, type Page } from '@playwright/test'
+import { test, expect, devices, type Page } from './test'
+import { daySheetTakesPresses } from './day-sheet-takes-presses'
 
 /**
  * A new day with Daylo left open, in a real browser and without reloading.
@@ -21,6 +22,12 @@ const cell = (page: Page, date: string) => page.locator(`button[aria-label^="${d
 
 /** The filled circle on the number, which is how a cell says it is today. */
 const circle = (page: Page, date: string) => cell(page, date).locator('span').first()
+/**
+ * The mark that says "this is today" since 1.6: filled once something is logged, a dashed
+ * ring while the day is empty. A ringed yesterday is dashed too, but only after a run of
+ * three, which nothing here builds.
+ */
+const TODAY = /bg-emerald-700|border-dashed/
 
 async function seed(page: Page) {
   // Before any app code runs, so the store finds the data already there.
@@ -65,7 +72,7 @@ async function theEveningBefore(page: Page) {
     'aria-label',
     'Log today: 1 of 1 activity completed'
   )
-  await expect(circle(page, '2026-11-13')).toHaveClass(/bg-emerald-500/)
+  await expect(circle(page, '2026-11-13')).toHaveClass(TODAY)
   await page.locator(BAR).click()
   await expect(page.locator(SHEET)).toBeVisible()
 }
@@ -100,8 +107,8 @@ async function drag(page: Page, by: number) {
  * gesture that kept hold of the old one would look right and not move.
  */
 async function itIsTheNextDay(page: Page) {
-  await expect(circle(page, '2026-11-14')).toHaveClass(/bg-emerald-500/)
-  await expect(circle(page, '2026-11-13')).not.toHaveClass(/bg-emerald-500/)
+  await expect(circle(page, '2026-11-14')).toHaveClass(TODAY)
+  await expect(circle(page, '2026-11-13')).not.toHaveClass(TODAY)
   await expect(page.locator(BAR)).toHaveAttribute(
     'aria-label',
     'Log today: 0 of 1 activity completed'
@@ -111,6 +118,7 @@ async function itIsTheNextDay(page: Page) {
 
   await page.locator(BAR).click()
   await expect(page.locator(SHEET)).toBeVisible()
+  await daySheetTakesPresses(page)
   await page.getByTestId('quicklog-activity-checkbox').check()
   await page.getByTestId('quicklog-done-button').click()
   await expect(page.locator(SHEET)).toHaveCount(0)
@@ -164,7 +172,7 @@ test('midnight in front of somebody brings the new day, once they stop', async (
 
   await page.clock.fastForward('00:20')
   await expect(page.locator(SHEET)).toBeVisible()
-  await expect(circle(page, '2026-11-13')).toHaveClass(/bg-emerald-500/)
+  await expect(circle(page, '2026-11-13')).toHaveClass(TODAY)
 
   await page.clock.fastForward('01:05')
 
@@ -212,7 +220,7 @@ test('words left in a form keep the old day until they are saved', async ({ page
 
   await expect(name).toHaveValue('Walk')
   await expect(page.getByTestId('selected-date-input')).toHaveValue('2026-11-13')
-  await expect(circle(page, '2026-11-13')).toHaveClass(/bg-emerald-500/)
+  await expect(circle(page, '2026-11-13')).toHaveClass(TODAY)
 
   await page.getByTestId('activity-form-submit').click()
   await expect(page.getByTestId('activity-form-modal')).toHaveCount(0)
@@ -220,7 +228,7 @@ test('words left in a form keep the old day until they are saved', async ({ page
   // its minute for that, and then comes in.
   await page.clock.fastForward('01:05')
 
-  await expect(circle(page, '2026-11-14')).toHaveClass(/bg-emerald-500/)
+  await expect(circle(page, '2026-11-14')).toHaveClass(TODAY)
   await expect(cell(page, '2026-11-13')).toHaveAttribute(
     'aria-label',
     '2026-11-13, 2 activities completed'
@@ -245,5 +253,5 @@ test('an Edit form left open with nothing changed does not keep yesterday', asyn
 
   await page.clock.fastForward('01:00:00')
 
-  await expect(circle(page, '2026-11-14')).toHaveClass(/bg-emerald-500/)
+  await expect(circle(page, '2026-11-14')).toHaveClass(TODAY)
 })

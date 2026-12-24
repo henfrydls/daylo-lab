@@ -1,4 +1,5 @@
-import { test, expect, devices } from '@playwright/test'
+import { test, expect, devices } from './test'
+import { daySheetTakesPresses } from './day-sheet-takes-presses'
 
 /**
  * The day sheet coming and going, measured frame by frame.
@@ -110,4 +111,115 @@ test('the day sheet goes back down instead of vanishing', async ({ page }) => {
   // Downwards this time, off the bottom of the phone.
   expect(frames[frames.length - 1] - frames[0]).toBeGreaterThan(80)
   await expect(page.locator(SHEET)).toBeHidden()
+})
+
+/**
+ * A day that has not happened yet (#211), in a real browser: jsdom fires a change on a
+ * disabled box, so whether a press on the row really does nothing is only known here.
+ */
+test('a day that has not happened yet cannot be ticked, and says so', async ({ page }) => {
+  // The clock above says Friday 13 November, so the 14th is tomorrow.
+  await page.locator('button[aria-label^="2026-11-14,"]').click()
+  await daySheetTakesPresses(page)
+  const sheet = page.locator(SHEET)
+  const box = sheet.getByTestId('quicklog-activity-checkbox')
+
+  await expect(sheet.getByText("This day hasn't happened yet.")).toBeVisible()
+  await expect(sheet).toHaveAccessibleDescription("This day hasn't happened yet.")
+  await expect(box).toBeDisabled()
+
+  // The row is a label: a press anywhere on it is what a finger does. Forced, because
+  // Playwright will not press what it already sees is disabled, and a finger will.
+  // One press: two would tick and untick, and look the same as none.
+  await sheet.getByText('Read', { exact: true }).click({ force: true })
+
+  await expect(box).not.toBeChecked()
+  const logs = await page.evaluate(
+    () => JSON.parse(localStorage.getItem('simple-calendar-storage') ?? '{}').state.logs
+  )
+  expect(logs).toEqual([])
+})
+
+// Only the line said so: the boxes looked like today's, and invited a press that did
+// nothing. Now they are drawn faded, as a box that cannot be pressed, and the names are
+// left as they are, to be read.
+test("a day that has not happened yet draws its boxes faded, and today's as they were", async ({
+  page,
+}) => {
+  const look = (box: import('@playwright/test').Locator) =>
+    box.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return `${s.borderColor} ${s.backgroundColor}`
+    })
+  /** A border and a fill from the palette, as the page computes them. */
+  const palette = (border: string, fill: string) =>
+    page.evaluate(
+      ([border, fill]) => {
+        const probe = document.createElement('div')
+        probe.style.border = `1px solid var(--color-${border})`
+        probe.style.backgroundColor = `var(--color-${fill})`
+        document.body.append(probe)
+        const s = getComputedStyle(probe)
+        const seen = `${s.borderColor} ${s.backgroundColor}`
+        probe.remove()
+        return seen
+      },
+      [border, fill]
+    )
+  const sheet = page.locator(SHEET)
+  const box = sheet.getByTestId('quicklog-activity-checkbox')
+
+  await page.locator('button[aria-label^="2026-11-13,"]').click()
+  await daySheetTakesPresses(page)
+  await expect(box).toBeEnabled()
+  const today = await look(box)
+  const nameToday = await sheet
+    .getByText('Read', { exact: true })
+    .evaluate((el) => getComputedStyle(el).color)
+  await page.getByRole('button', { name: 'Close quick log' }).click()
+
+  await page.locator('button[aria-label^="2026-11-14,"]').click()
+  await daySheetTakesPresses(page)
+  await expect(box).toBeDisabled()
+  expect(await look(box)).not.toBe(today)
+  expect(await look(box)).toBe(await palette('gray-300', 'gray-100'))
+  expect(
+    await sheet.getByText('Read', { exact: true }).evaluate((el) => getComputedStyle(el).color)
+  ).toBe(nameToday)
+})
+
+// One ticked on that day by an older version keeps its tick, in a paler green than
+// today's, so it still reads as ticked and as not to be pressed.
+test('a day that has not happened yet keeps a tick from before, in a paler green', async ({
+  page,
+}) => {
+  // After the seed above, which runs again on the reload.
+  await page.addInitScript(() => {
+    const saved = JSON.parse(localStorage.getItem('simple-calendar-storage')!)
+    saved.state.logs = [
+      { id: 'l1', activityId: 'a1', date: '2026-11-14', completed: true, createdAt: '2026-11-10' },
+    ]
+    localStorage.setItem('simple-calendar-storage', JSON.stringify(saved))
+  })
+  await page.reload()
+  await page.locator('button[aria-label^="2026-11-14,"]').click()
+  await daySheetTakesPresses(page)
+  const box = page.locator(SHEET).getByTestId('quicklog-activity-checkbox')
+  await expect(box).toBeDisabled()
+  await expect(box).toBeChecked()
+  const seen = await box.evaluate((el) => {
+    const s = getComputedStyle(el)
+    return `${s.borderColor} ${s.backgroundColor}`
+  })
+  const lighter = await page.evaluate(() => {
+    const probe = document.createElement('div')
+    probe.style.border = '1px solid var(--color-emerald-300)'
+    probe.style.backgroundColor = 'var(--color-emerald-300)'
+    document.body.append(probe)
+    const s = getComputedStyle(probe)
+    const seen = `${s.borderColor} ${s.backgroundColor}`
+    probe.remove()
+    return seen
+  })
+  expect(seen).toBe(lighter)
 })

@@ -1,10 +1,11 @@
 import { memo, useMemo } from 'react'
 import { YearHeatmap } from './YearHeatmap'
 import { HeatmapLegend } from './HeatmapLegend'
-import { summariseActivities } from '../../lib/activityYear'
+import { habitsThatExistedOn, summariseActivities } from '../../lib/activityYear'
 import { useTodayDate } from '../../lib/today'
 import type { Activity, ActivityLog, HeatmapLevel } from '../../types'
 import { count } from '../../lib/plural'
+import { isARun } from '../../lib/streaks'
 
 interface YearByActivityProps {
   year: number
@@ -39,6 +40,8 @@ export const YearByActivity = memo(function YearByActivity({
     () => summariseActivities(activities, logs, today),
     [activities, logs, today]
   )
+  // The habits that existed on each day, not the ones that exist now.
+  const habitsOn = useMemo(() => habitsThatExistedOn(activities), [activities])
 
   if (activities.length === 0) {
     return (
@@ -64,14 +67,17 @@ export const YearByActivity = memo(function YearByActivity({
             />
             <span className="text-sm font-semibold text-gray-800">{activity.name}</span>
             <span className="text-xs text-gray-500">
-              {count(days, 'day', 'days')} · {streak} day streak
+              {/* As in the phone's strip: under two days in a row, nothing said about a
+                  run. */}
+              {count(days, 'day', 'days')}
+              {isARun(streak) ? ` · ${streak} day streak` : null}
             </span>
           </div>
 
           <YearHeatmap
             year={year}
             dayData={dayData}
-            totalActivities={activities.length}
+            habitsOn={habitsOn}
             selectedDate={selectedDate}
             onSelectDate={onSelectDate}
             activity={{ name: activity.name, color: activity.color, done }}
@@ -95,7 +101,7 @@ export const YearByActivity = memo(function YearByActivity({
         <YearHeatmap
           year={year}
           dayData={dayData}
-          totalActivities={activities.length}
+          habitsOn={habitsOn}
           selectedDate={selectedDate}
           onSelectDate={onSelectDate}
           showMonthLabels={false}

@@ -1,4 +1,4 @@
-import { useMemo, useCallback, memo } from 'react'
+import { useMemo, useCallback, memo, useEffect, useRef } from 'react'
 import { YearHeatmap } from './YearHeatmap'
 import { YearByActivity } from './YearByActivity'
 import { MonthCard } from './MonthCard'
@@ -9,19 +9,27 @@ import { useCalendarStore } from '../../store'
 import { useTravel } from '../../lib/travel'
 import { getYearDays, formatDate } from '../../lib/dates'
 import { calculateHeatmapLevel } from '../../lib/colors'
-import { completedDates, summariseActivities } from '../../lib/activityYear'
-import { currentStreak } from '../../lib/streaks'
+import { habitsThatExistedOn, summariseActivities } from '../../lib/activityYear'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useTodayDate } from '../../lib/today'
 import { useShallow } from 'zustand/react/shallow'
 import { plural } from '../../lib/plural'
+import { monthCompletion } from '../../lib/monthCompletion'
+import { useFirstDay } from '../../hooks/useFirstDay'
+import { FirstDayDoor } from './FirstDayDoor'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-export const YearView = memo(function YearView() {
+interface YearViewProps {
+  /** Opens Import from the line under the first day's door. See MonthView. */
+  onImport?: (opener: HTMLElement) => void
+}
+
+export const YearView = memo(function YearView({ onImport }: YearViewProps) {
   // Use individual selectors to prevent over-subscription
   const selectedYear = useCalendarStore((state) => state.selectedYear)
   const activities = useCalendarStore(useShallow((state) => state.activities))
   const logs = useCalendarStore(useShallow((state) => state.logs))
+  const firstDay = useFirstDay()
   const selectedDate = useCalendarStore((state) => state.selectedDate)
   const setSelectedDate = useCalendarStore((state) => state.setSelectedDate)
   // The app's day, not the clock's: see useTodayDate.
@@ -53,20 +61,24 @@ export const YearView = memo(function YearView() {
     return index
   }, [logs])
 
+  const habitsOn = useMemo(() => habitsThatExistedOn(activities), [activities])
+
   // Build day data map using the pre-computed index - O(365) with O(1) lookups
   const dayDataMap = useMemo(() => {
     const map = new Map<string, { completedCount: number; level: 0 | 1 | 2 | 3 | 4 }>()
-    const totalActivities = activities.length
+    // The habits that existed on each day, not the ones that exist now: adding one used to
+    // repaint the whole year paler.
+    const existedOn = habitsThatExistedOn(activities)
 
     yearDays.forEach((date) => {
       const dateStr = formatDate(date)
       const completedCount = logsByDate.get(dateStr) || 0
-      const level = calculateHeatmapLevel(completedCount, totalActivities)
+      const level = calculateHeatmapLevel(completedCount, existedOn(dateStr, completedCount))
       map.set(dateStr, { completedCount, level })
     })
 
     return map
-  }, [yearDays, activities.length, logsByDate])
+  }, [yearDays, activities, logsByDate])
 
   // Memoize completed logs count to avoid filtering in render
   const completedLogsCount = useMemo(() => {
@@ -80,27 +92,18 @@ export const YearView = memo(function YearView() {
   )
 
   /**
-   * A percentage per month, on the same footing as the phone's month cards: days with
-   * something done over days in the month. A month that has not begun gets null rather
-   * than a zero, because nothing was missed yet and 0% reads as a failure.
+   * Each month's figure, by the rule every month figure follows: see monthCompletion. The
+   * row under the calendar and the phone's month cards both read these, so there is one
+   * number per month. A month that has not begun gets null rather than a zero, because
+   * nothing was missed yet and 0% reads as a failure. The month the person started in is
+   * counted from their first day.
    */
-  const monthCompletion = useMemo(() => {
-    return Array.from({ length: 12 }, (_, month) => {
-      if (
-        selectedYear > today.getFullYear() ||
-        (selectedYear === today.getFullYear() && month > today.getMonth())
-      ) {
-        return { month, percentage: null }
-      }
-      const daysInMonth = new Date(selectedYear, month + 1, 0).getDate()
-      let done = 0
-      for (let day = 1; day <= daysInMonth; day++) {
-        const key = formatDate(new Date(selectedYear, month, day))
-        if ((dayDataMap.get(key)?.completedCount ?? 0) > 0) done += 1
-      }
-      return { month, percentage: Math.round((done / daysInMonth) * 100) }
-    })
-  }, [dayDataMap, selectedYear, today])
+  const monthFigures = useMemo(() => {
+    const isDone = (date: string) => (logsByDate.get(date) ?? 0) > 0
+    return Array.from({ length: 12 }, (_, month) =>
+      monthCompletion(selectedYear, month, isDone, today, firstDay)
+    )
+  }, [logsByDate, selectedYear, today, firstDay])
 
   /**
    * The phone's strips end on the week we are in, or on the last week of a year already
@@ -111,13 +114,6 @@ export const YearView = memo(function YearView() {
     const endOfSelected = new Date(selectedYear, 11, 31)
     return today < endOfSelected ? today : endOfSelected
   }, [selectedYear, today])
-
-  /**
-   * The run ending today, over every log rather than over the year on screen: a streak
-   * belongs to the person and not to the calendar, so it neither resets on 1 January nor
-   * changes because somebody looked at an older year.
-   */
-  const streakToday = useMemo(() => currentStreak(completedDates(logs), today), [logs, today])
 
   const activityRows = useMemo(
     () => summariseActivities(activities, logs, stripEnd),
@@ -132,10 +128,67 @@ export const YearView = memo(function YearView() {
     () => setSelectedYear(selectedYear + 1),
     [setSelectedYear, selectedYear]
   )
-  const handleCurrentYear = useCallback(
-    () => setSelectedYear(today.getFullYear()),
-    [setSelectedYear, today]
-  )
+  // Today goes to today: Month, on the month that holds it, where today is ringed and the
+  // Today bar is there to log it. It used to set the year to this one, which on this year,
+  // the case almost everybody is in, did nothing at all (2026-11-13 review, A-05). Always
+  // to Month, this year or not. On the phone it walks the same rail as a month card.
+  const handleToday = useCallback(() => {
+    const pick = { year: today.getFullYear(), month: today.getMonth() }
+    if (travel) travel.toMonth(pick)
+    else navigateToMonth(pick.year, pick.month)
+  }, [today, travel, navigateToMonth])
+
+  /**
+   * The wait for Month, on the phone, while one is going on: how to call it off. One at a
+   * time, so a second tap during the journey is the same journey and leaves nothing
+   * behind to open the sheet on some later visit to Month; and called off if the door
+   * leaves the page first.
+   */
+  const waiting = useRef<(() => void) | null>(null)
+  useEffect(() => () => waiting.current?.(), [])
+
+  const openToday = () => {
+    const day = formatDate(today)
+    if (travel === null) {
+      handleToday()
+      setSelectedDate(day)
+      return
+    }
+    if (waiting.current !== null) return
+    // On the phone the rail is still sliding to Month when handleToday returns, and a sheet
+    // coming up over it looked like two things fighting. So the sheet waits for the
+    // arrival: the first change of view, which from Year can only be to Month. A journey
+    // that has not landed in a second and a half (a resize, frames that stopped in the
+    // background) opens it anyway, rather than leave a door that did nothing.
+    // Only while the door is still there. On the phone Year stays mounted beside Month,
+    // so an import during the journey does not unmount anything: it takes the door away,
+    // and the sheet the door promised is no longer owed.
+    const open = () => {
+      stop()
+      const now = useCalendarStore.getState()
+      if (now.activities.length === 0) now.setSelectedDate(day)
+    }
+    const stop = () => {
+      unsubscribe()
+      window.clearTimeout(giveUp)
+      waiting.current = null
+    }
+    const unsubscribe = useCalendarStore.subscribe((state, before) => {
+      if (state.currentView !== before.currentView) open()
+    })
+    const giveUp = window.setTimeout(open, 1500)
+    waiting.current = stop
+    handleToday()
+  }
+
+  // With no activities the year has the same door as the month: to today, in Month, with
+  // its sheet open on the form.
+  const door =
+    activities.length === 0 ? <FirstDayDoor onOpenToday={openToday} onImport={onImport} /> : null
+  // The door says Today and goes to today, so in the year that holds today the row's Today
+  // button is hidden rather than said a second time. In any other year it stays: it is the
+  // way back to this one without opening the sheet.
+  const doorIsToday = door !== null && selectedYear === today.getFullYear()
 
   /**
    * Both layouts show the same control, so it is written once. Rendering it twice with
@@ -175,10 +228,20 @@ export const YearView = memo(function YearView() {
   if (isMobile) {
     return (
       <div className="p-4 w-full">
-        {/* Year Navigation */}
-        <div className="flex items-center justify-between mb-4">
+        {/* Year Navigation. flex-wrap: with the phone's text at 200% on a 320px screen
+            Today does not fit beside the year and its arrows, and was cut at the edge. It
+            goes under them then, still at the right. */}
+        <div className="flex flex-wrap items-center justify-between gap-y-2 mb-4">
           <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-bold text-gray-900">{selectedYear}</h1>
+            {/* Focusable by script only: where the focus goes after an import from the
+                first day's door, which takes the door and its line away. */}
+            <h1
+              tabIndex={-1}
+              data-testid="year-title"
+              className="text-2xl font-bold text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 rounded-lg px-1 -mx-1"
+            >
+              {selectedYear}
+            </h1>
             <div className="flex items-center gap-1">
               <button
                 onClick={handlePrevYear}
@@ -223,13 +286,16 @@ export const YearView = memo(function YearView() {
             </div>
           </div>
           <button
-            onClick={handleCurrentYear}
-            className="min-h-[44px] px-4 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-800 rounded-lg transition-colors border border-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
-            aria-label="Go to current year"
+            onClick={handleToday}
+            className="ml-auto min-h-[44px] px-4 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-800 rounded-lg transition-colors border border-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+            aria-label="Go to today"
+            hidden={doorIsToday}
           >
             Today
           </button>
         </div>
+
+        {door}
 
         {/* Year Progress Bar */}
         <div className="mb-5">
@@ -237,11 +303,13 @@ export const YearView = memo(function YearView() {
             year={selectedYear}
             logsByDate={logsByDate}
             totalActivities={activities.length}
-            currentStreak={streakToday}
+            firstDay={firstDay}
           />
         </div>
 
-        <div className="mb-4 flex items-center justify-between gap-2">
+        {/* Wraps: with the phone's text at 200% on a 320px screen the switch and "Last 26
+            weeks" do not fit side by side, and the label ran past the card. */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           {yearModeToggle}
           {yearMode === 'byActivity' ? (
             <span className="text-xs text-gray-500">Last 26 weeks</span>
@@ -257,8 +325,9 @@ export const YearView = memo(function YearView() {
                   key={month}
                   year={selectedYear}
                   month={month}
-                  totalActivities={activities.length}
+                  habitsOn={habitsOn}
                   logsByDate={logsByDate}
+                  figure={monthFigures[month]}
                   onSelect={(m) =>
                     travel
                       ? travel.toMonth({ year: selectedYear, month: m })
@@ -305,7 +374,14 @@ export const YearView = memo(function YearView() {
         data-testid="year-header"
       >
         <div className="flex items-center gap-4">
-          <h1 className="text-2xl font-bold text-gray-900 sm:text-3xl">{selectedYear}</h1>
+          {/* See the phone's heading above. */}
+          <h1
+            tabIndex={-1}
+            data-testid="year-title"
+            className="text-2xl font-bold text-gray-900 sm:text-3xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 rounded-lg px-1 -mx-1"
+          >
+            {selectedYear}
+          </h1>
           <div className="flex items-center gap-1">
             <button
               onClick={handlePrevYear}
@@ -348,9 +424,10 @@ export const YearView = memo(function YearView() {
               </svg>
             </button>
             <button
-              onClick={handleCurrentYear}
+              onClick={handleToday}
               className="ml-2 px-4 py-1.5 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-800 rounded-lg transition-colors border border-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 min-h-[44px] sm:min-h-0"
-              aria-label="Go to current year"
+              aria-label="Go to today"
+              hidden={doorIsToday}
             >
               Today
             </button>
@@ -369,6 +446,8 @@ export const YearView = memo(function YearView() {
         </div>
       </div>
 
+      {door}
+
       {/* One continuous heatmap: a column per week, Sunday at the top */}
       <div className="w-full">
         <div className="mb-3 text-xs font-medium tracking-wider text-gray-400 uppercase">
@@ -380,7 +459,7 @@ export const YearView = memo(function YearView() {
             <YearHeatmap
               year={selectedYear}
               dayData={dayDataMap}
-              totalActivities={activities.length}
+              habitsOn={habitsOn}
               selectedDate={selectedDate}
               onSelectDate={setSelectedDate}
             />
@@ -409,7 +488,7 @@ export const YearView = memo(function YearView() {
                 Month completion
               </div>
               <div className="grid grid-cols-12 gap-2" data-testid="month-completion">
-                {monthCompletion.map(({ month, percentage }) => (
+                {monthFigures.map((figure, month) => (
                   <button
                     key={month}
                     type="button"
@@ -420,14 +499,14 @@ export const YearView = memo(function YearView() {
                     }
                     className="rounded-lg px-1 py-1 text-center hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-emerald-500 focus:outline-none"
                     aria-label={
-                      percentage === null
+                      figure === null
                         ? `View ${MONTHS[month]} ${selectedYear}, not started yet`
-                        : `View ${MONTHS[month]} ${selectedYear}, ${percentage}% complete`
+                        : `View ${MONTHS[month]} ${selectedYear}, ${figure.percentage}% complete`
                     }
                   >
                     <div className="text-xs text-gray-400">{MONTHS[month]}</div>
                     <div className="text-sm font-semibold text-gray-700">
-                      {percentage === null ? '–' : `${percentage}%`}
+                      {figure === null ? '–' : `${figure.percentage}%`}
                     </div>
                   </button>
                 ))}

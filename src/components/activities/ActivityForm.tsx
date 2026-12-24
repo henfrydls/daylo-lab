@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, memo } from 'react'
-import { Button, Checkbox, ColorPicker, Modal } from '../ui'
+import { Button, Checkbox, ColorPicker, Modal, TrashIcon } from '../ui'
 import { ACTIVITY_COLORS, firstFreeColor } from '../../lib/colors'
 import { useCalendarStore } from '../../store'
 import { useToday } from '../../lib/today'
@@ -10,6 +10,12 @@ interface ActivityFormProps {
   isOpen: boolean
   onClose: () => void
   activity?: Activity
+  /**
+   * Asks before deleting the activity being edited. Where there is a touch screen the row
+   * shows only its pencil, so the name keeps the room of the bin, and this is the way to
+   * delete: the same question and the same Undo as the bin.
+   */
+  onDelete?: (id: string) => void
 }
 
 /**
@@ -26,6 +32,7 @@ export const ActivityForm = memo(function ActivityForm({
   isOpen,
   onClose,
   activity,
+  onDelete,
 }: ActivityFormProps) {
   const [name, setName] = useState('')
   // Only what the person picked. Until they pick, the form shows the activity's own color,
@@ -67,7 +74,9 @@ export const ActivityForm = memo(function ActivityForm({
     if (openedFor !== null) {
       setName(activity?.name || '')
       setPickedColor(null)
-      setLogForDate(false)
+      // The first activity is made to be done today, so it opens logged on today: in
+      // sight, and one tick away from not. From the second on, as it always was.
+      setLogForDate(!activity && activities.length === 0)
       setSelectedDate(today)
     }
   }
@@ -90,8 +99,10 @@ export const ActivityForm = memo(function ActivityForm({
         // one, which is what the form has been showing.
         addActivity(name.trim(), pickedColor ?? undefined)
 
-        // If logForDate is enabled, log for the selected date
-        if (logForDate) {
+        // If logForDate is enabled, log for the selected date. Except a day after today
+        // (#211): the activity is made and the day is left as it is, as on that day's
+        // sheet. Compared as text: both are YYYY-MM-DD, and today is the app's day.
+        if (logForDate && selectedDate <= today) {
           // Get the newly created activity (it's the last one in the array after addActivity)
           const newActivity = useCalendarStore.getState().activities.at(-1)
           if (newActivity) {
@@ -112,6 +123,7 @@ export const ActivityForm = memo(function ActivityForm({
       activity,
       logForDate,
       selectedDate,
+      today,
       addActivity,
       updateActivity,
       toggleLog,
@@ -130,6 +142,8 @@ export const ActivityForm = memo(function ActivityForm({
       onClose={handleClose}
       title={activity ? 'Edit Activity' : 'New Activity'}
       data-testid="activity-form-modal"
+      // New, the name field takes the focus by itself (its autoFocus); editing, the dialog.
+      takeFocus={isEditing}
       footer={
         <div className="flex justify-end gap-3">
           <Button type="button" variant="ghost" onClick={handleClose}>
@@ -141,7 +155,12 @@ export const ActivityForm = memo(function ActivityForm({
             disabled={!name.trim()}
             data-testid="activity-form-submit"
           >
-            {isEditing ? 'Save Changes' : logForDate ? 'Create & Log' : 'Create Activity'}
+            {/* A day after today is not logged (#211), so the button does not say Log. */}
+            {isEditing
+              ? 'Save Changes'
+              : logForDate && selectedDate <= today
+                ? 'Create & Log'
+                : 'Create Activity'}
           </Button>
         </div>
       }
@@ -179,6 +198,19 @@ export const ActivityForm = memo(function ActivityForm({
           className="mb-4"
           autoCollapse
         />
+
+        {/* Only where the row has no bin: with a mouse the bin is on the row, as it was. */}
+        {activity && onDelete && (
+          <button
+            type="button"
+            onClick={() => onDelete(activity.id)}
+            className="no-touch:hidden -mx-1 px-1 inline-flex items-center gap-2 rounded-lg min-h-[44px] text-sm font-medium text-red-600 active:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            data-testid="activity-form-delete"
+          >
+            <TrashIcon className="w-4 h-4" aria-hidden="true" />
+            Delete activity
+          </button>
+        )}
 
         {/* Date logging section - only show when creating new activity */}
         {!isEditing && (

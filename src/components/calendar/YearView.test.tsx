@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, act } from '@testing-library/react'
 import { YearView } from './YearView'
 import { useCalendarStore } from '../../store'
+import { TravelContext } from '../../lib/travel'
 import type { Activity, ActivityLog } from '../../types'
 
 // Get initial state for reset
@@ -9,6 +10,16 @@ const initialStoreState = useCalendarStore.getState()
 
 // Mock the current date
 const MOCK_DATE = new Date(2024, 5, 15) // June 15, 2024
+
+// Year's Today button waits for the first activity (see 'the first day'), so the tests of
+// that button start with one.
+const AN_ACTIVITY: Activity = {
+  id: 'a1',
+  name: 'Exercise',
+  color: '#10B981',
+  createdAt: '2024-01-01',
+  updatedAt: '2024-01-01',
+}
 
 describe('YearView', () => {
   beforeEach(() => {
@@ -110,6 +121,255 @@ describe('YearView', () => {
     })
   })
 
+  describe('the first day', () => {
+    const phone = () =>
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockImplementation((query: string) => ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      })
+
+    // The same door as Month: somebody who opened Year first is on their first day too.
+    it.each([
+      ['desktop', () => {}],
+      ['phone', phone],
+    ])('shows the door and the backup with no activities, on %s', (_, size) => {
+      size()
+      render(<YearView onImport={vi.fn()} />)
+
+      expect(screen.getByTestId('first-day-door')).toHaveTextContent('Add your first activity')
+      expect(screen.getByTestId('month-empty-import').textContent).toBe(
+        'Used Daylo before? Import your backup'
+      )
+    })
+
+    // The door says Today and goes to today, so the row's Today would be the same thing a
+    // second time. It waits for the first activity, and comes with it.
+    it.each([
+      ['desktop', () => {}],
+      ['phone', phone],
+    ])('hides Today with no activities, on %s, and the rest of the row stays', (_, size) => {
+      size()
+      render(<YearView onImport={vi.fn()} />)
+
+      expect(screen.queryByRole('button', { name: 'Go to today' })).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Previous year')).toBeVisible()
+      expect(screen.getByLabelText('Next year')).toBeVisible()
+    })
+
+    // The door is in every year, but only this one holds today: from another year the
+    // row's Today is the way back to it without opening the sheet.
+    it.each([
+      ['desktop', () => {}],
+      ['phone', phone],
+    ])('keeps Today with no activities in another year, on %s', (_, size) => {
+      size()
+      useCalendarStore.setState({ selectedYear: 2023, currentView: 'year' })
+      render(<YearView onImport={vi.fn()} />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Go to today' }))
+
+      const state = useCalendarStore.getState()
+      expect(state.selectedYear).toBe(2024)
+      expect(state.selectedMonth).toBe(5)
+      expect(state.selectedDate).toBeNull()
+    })
+
+    it.each([
+      ['desktop', () => {}],
+      ['phone', phone],
+    ])('shows Today once there is an activity, on %s', (_, size) => {
+      size()
+      useCalendarStore.setState({ activities: [AN_ACTIVITY] })
+      render(<YearView onImport={vi.fn()} />)
+
+      expect(screen.getByRole('button', { name: 'Go to today' })).toBeVisible()
+    })
+
+    it('takes the door to today, in Month, and opens it', () => {
+      useCalendarStore.setState({ selectedYear: 2023, currentView: 'year' })
+      render(<YearView onImport={vi.fn()} />)
+
+      fireEvent.click(screen.getByTestId('first-day-door'))
+
+      const state = useCalendarStore.getState()
+      expect(state.selectedDate).toBe('2024-06-15')
+      expect(state.currentView).toBe('month')
+      expect(state.selectedYear).toBe(2024)
+      expect(state.selectedMonth).toBe(5)
+    })
+
+    // On the phone the door walks the rail to Month, and the sheet opening in the same tick
+    // came up over a rail still sliding. It waits for Month to arrive.
+    it('on the phone, opens today only once the journey to Month has arrived', () => {
+      const toMonth = vi.fn()
+      useCalendarStore.setState({ currentView: 'year', selectedDate: null })
+      render(
+        <TravelContext.Provider value={{ toYear: vi.fn(), toMonth }}>
+          <YearView onImport={vi.fn()} />
+        </TravelContext.Provider>
+      )
+
+      fireEvent.click(screen.getByTestId('first-day-door'))
+
+      expect(toMonth).toHaveBeenCalledWith({ year: 2024, month: 5 })
+      expect(useCalendarStore.getState().selectedDate).toBeNull()
+
+      act(() => useCalendarStore.setState({ currentView: 'month' }))
+      expect(useCalendarStore.getState().selectedDate).toBe('2024-06-15')
+
+      // Once: coming back to Month later does not open it again.
+      act(() => useCalendarStore.setState({ selectedDate: null, currentView: 'year' }))
+      act(() => useCalendarStore.setState({ currentView: 'month' }))
+      expect(useCalendarStore.getState().selectedDate).toBeNull()
+    })
+
+    // A journey that does not change the view in time (a resize, a frame that never came
+    // in the background, a rail that was not there) must not leave a door that did
+    // nothing: once the wait is over, today opens anyway.
+    it('on the phone, opens today anyway when the journey does not arrive in time', () => {
+      useCalendarStore.setState({ currentView: 'year', selectedDate: null })
+      render(
+        <TravelContext.Provider value={{ toYear: vi.fn(), toMonth: vi.fn() }}>
+          <YearView onImport={vi.fn()} />
+        </TravelContext.Provider>
+      )
+
+      fireEvent.click(screen.getByTestId('first-day-door'))
+      act(() => {
+        vi.advanceTimersByTime(1499)
+      })
+      expect(useCalendarStore.getState().selectedDate).toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(useCalendarStore.getState().selectedDate).toBe('2024-06-15')
+
+      // And nothing is left waiting for a later visit to Month.
+      act(() => useCalendarStore.setState({ selectedDate: null }))
+      act(() => useCalendarStore.setState({ currentView: 'month' }))
+      expect(useCalendarStore.getState().selectedDate).toBeNull()
+    })
+
+    // Two taps while the rail is moving are one journey and one sheet. A second wait would
+    // be left behind to open the sheet on a later visit to Month.
+    it('on the phone, takes a second tap during the journey as the same one', () => {
+      const toMonth = vi.fn()
+      useCalendarStore.setState({ currentView: 'year', selectedDate: null })
+      render(
+        <TravelContext.Provider value={{ toYear: vi.fn(), toMonth }}>
+          <YearView onImport={vi.fn()} />
+        </TravelContext.Provider>
+      )
+      const opened: Array<string | null> = []
+      const unsubscribe = useCalendarStore.subscribe((state, before) => {
+        if (state.selectedDate !== before.selectedDate) opened.push(state.selectedDate)
+      })
+
+      fireEvent.click(screen.getByTestId('first-day-door'))
+      fireEvent.click(screen.getByTestId('first-day-door'))
+      expect(toMonth).toHaveBeenCalledTimes(1)
+
+      act(() => useCalendarStore.setState({ currentView: 'month' }))
+      act(() => useCalendarStore.setState({ selectedDate: null, currentView: 'year' }))
+      act(() => useCalendarStore.setState({ currentView: 'month' }))
+      act(() => {
+        vi.advanceTimersByTime(2000)
+      })
+      unsubscribe()
+
+      expect(opened).toEqual(['2024-06-15', null])
+    })
+
+    it('on the phone, opens nothing once the door has left the page mid-journey', () => {
+      useCalendarStore.setState({ currentView: 'year', selectedDate: null })
+      const { unmount } = render(
+        <TravelContext.Provider value={{ toYear: vi.fn(), toMonth: vi.fn() }}>
+          <YearView onImport={vi.fn()} />
+        </TravelContext.Provider>
+      )
+
+      fireEvent.click(screen.getByTestId('first-day-door'))
+      unmount()
+      act(() => useCalendarStore.setState({ currentView: 'month' }))
+      act(() => {
+        vi.advanceTimersByTime(2000)
+      })
+
+      expect(useCalendarStore.getState().selectedDate).toBeNull()
+    })
+
+    // On the phone Year stays mounted beside Month, so the wait cannot count on leaving the
+    // page to be called off. An import during the journey takes the door away: neither the
+    // arrival nor the deadline may then open a sheet the door no longer promises.
+    it.each([
+      ['the deadline', () => vi.advanceTimersByTime(2000)],
+      ['the arrival', () => useCalendarStore.setState({ currentView: 'month' })],
+    ])('on the phone, opens nothing at %s once activities arrived mid-journey', (_, then) => {
+      useCalendarStore.setState({ currentView: 'year', selectedDate: null })
+      render(
+        <TravelContext.Provider value={{ toYear: vi.fn(), toMonth: vi.fn() }}>
+          <YearView onImport={vi.fn()} />
+        </TravelContext.Provider>
+      )
+
+      fireEvent.click(screen.getByTestId('first-day-door'))
+      act(() =>
+        useCalendarStore.setState({
+          activities: [
+            {
+              id: 'b1',
+              name: 'Swim',
+              color: '#3B82F6',
+              createdAt: '2024-06-01T00:00:00.000Z',
+              updatedAt: '2024-06-01T00:00:00.000Z',
+            },
+          ],
+        })
+      )
+      act(() => {
+        then()
+      })
+
+      expect(useCalendarStore.getState().selectedDate).toBeNull()
+    })
+
+    it('opens Import from the line', () => {
+      const onImport = vi.fn()
+      render(<YearView onImport={onImport} />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Import your backup' }))
+      expect(onImport).toHaveBeenCalledTimes(1)
+    })
+
+    it('has no door once there is an activity', () => {
+      useCalendarStore.setState({
+        activities: [
+          {
+            id: '1',
+            name: 'Exercise',
+            color: '#22c55e',
+            createdAt: '2024-01-01',
+            updatedAt: '2024-01-01',
+          },
+        ],
+      })
+      render(<YearView onImport={vi.fn()} />)
+
+      expect(screen.queryByTestId('first-day-door')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('month-empty-import')).not.toBeInTheDocument()
+    })
+  })
+
   describe('Navigation', () => {
     it('should navigate to previous year when clicking previous button', () => {
       useCalendarStore.setState({ selectedYear: 2024 })
@@ -131,14 +391,50 @@ describe('YearView', () => {
       expect(useCalendarStore.getState().selectedYear).toBe(2025)
     })
 
-    it('should navigate to current year when clicking Today button', () => {
-      useCalendarStore.setState({ selectedYear: 2020 })
+    // Today goes to today, in Month, from another year...
+    it('goes to the month of today in Month view from another year', () => {
+      useCalendarStore.setState({
+        activities: [AN_ACTIVITY],
+        selectedYear: 2020,
+        selectedMonth: 0,
+        currentView: 'year',
+      })
       render(<YearView />)
 
-      const todayButton = screen.getByRole('button', { name: 'Go to current year' })
-      fireEvent.click(todayButton)
+      fireEvent.click(screen.getByRole('button', { name: 'Go to today' }))
 
-      expect(useCalendarStore.getState().selectedYear).toBe(2024)
+      const state = useCalendarStore.getState()
+      expect(state.currentView).toBe('month')
+      expect(state.selectedYear).toBe(2024)
+      expect(state.selectedMonth).toBe(5)
+    })
+
+    // ...and from this year, where it used to do nothing.
+    it('goes to the month of today in Month view from this year too', () => {
+      useCalendarStore.setState({
+        activities: [AN_ACTIVITY],
+        selectedYear: 2024,
+        selectedMonth: 0,
+        currentView: 'year',
+      })
+      render(<YearView />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Go to today' }))
+
+      const state = useCalendarStore.getState()
+      expect(state.currentView).toBe('month')
+      expect(state.selectedYear).toBe(2024)
+      expect(state.selectedMonth).toBe(5)
+      // The day sheet stays closed: it goes to the month, it does not log.
+      expect(state.selectedDate).toBeNull()
+    })
+
+    // Never hidden, whichever year is shown, once there is an activity.
+    it.each([2020, 2024])('shows Today on %i', (year) => {
+      useCalendarStore.setState({ activities: [AN_ACTIVITY], selectedYear: year })
+      render(<YearView />)
+
+      expect(screen.getByRole('button', { name: 'Go to today' })).toBeVisible()
     })
 
     it('should navigate to month view when clicking month label', () => {
@@ -247,12 +543,30 @@ describe('YearView', () => {
   })
 
   describe('Accessibility', () => {
+    // The heading takes the focus by script (after an import from the first day's door).
+    // From the keyboard it has to show where the focus went, like Month's title does.
+    it('shows the focus ring on the year heading, like the month title', () => {
+      render(<YearView />)
+
+      const title = screen.getByTestId('year-title')
+      for (const name of [
+        'focus:outline-none',
+        'focus-visible:ring-2',
+        'focus-visible:ring-emerald-500',
+        'focus-visible:ring-offset-1',
+        'rounded-lg',
+      ]) {
+        expect(title).toHaveClass(name)
+      }
+    })
+
     it('should have accessible navigation buttons', () => {
+      useCalendarStore.setState({ activities: [AN_ACTIVITY] })
       render(<YearView />)
 
       expect(screen.getByLabelText('Previous year')).toBeInTheDocument()
       expect(screen.getByLabelText('Next year')).toBeInTheDocument()
-      expect(screen.getByLabelText('Go to current year')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Go to today' })).toBeInTheDocument()
     })
 
     it('should have accessible month buttons', () => {
@@ -288,11 +602,12 @@ describe('YearView', () => {
     })
 
     it('should have focusable navigation elements', () => {
+      useCalendarStore.setState({ activities: [AN_ACTIVITY] })
       render(<YearView />)
 
       const prevButton = screen.getByLabelText('Previous year')
       const nextButton = screen.getByLabelText('Next year')
-      const todayButton = screen.getByRole('button', { name: 'Go to current year' })
+      const todayButton = screen.getByRole('button', { name: 'Go to today' })
 
       // Navigation buttons should be focusable
       expect(prevButton).not.toHaveAttribute('tabindex', '-1')
@@ -511,6 +826,23 @@ describe('YearView', () => {
       expect(screen.getByTestId('month-cards-grid')).toBeInTheDocument()
     })
 
+    // The heading takes the focus by script (after an import from the first day's door).
+    // From the keyboard it has to show where the focus went, like Month's title does.
+    it('shows the focus ring on the year heading on the phone too', () => {
+      render(<YearView />)
+
+      const title = screen.getByTestId('year-title')
+      for (const name of [
+        'focus:outline-none',
+        'focus-visible:ring-2',
+        'focus-visible:ring-emerald-500',
+        'focus-visible:ring-offset-1',
+        'rounded-lg',
+      ]) {
+        expect(title).toHaveClass(name)
+      }
+    })
+
     it('should render YearProgressBar when activities exist', () => {
       const activities: Activity[] = [
         {
@@ -525,6 +857,41 @@ describe('YearView', () => {
       render(<YearView />)
 
       expect(screen.getByTestId('year-progress-bar')).toBeInTheDocument()
+    })
+
+    // The run that is still going is said in the header, on every screen. Under the year,
+    // on a phone, it was the same number a second time, worked out apart from the first.
+    it('leaves the run to the header', () => {
+      const activities: Activity[] = [
+        {
+          id: '1',
+          name: 'Exercise',
+          color: '#22c55e',
+          createdAt: '2024-01-01',
+          updatedAt: '2024-01-01',
+        },
+      ]
+      // Three days ending today, 15 June 2024: a run that is alive.
+      const logs: ActivityLog[] = ['2024-06-13', '2024-06-14', '2024-06-15'].map((date) => ({
+        id: date,
+        activityId: '1',
+        date,
+        completed: true,
+        createdAt: date,
+      }))
+      // Here since the activity was made, on 1 January: without it the first of the
+      // three days would be the person's first day, and the bar would count from it.
+      useCalendarStore.setState({
+        activities,
+        logs,
+        selectedYear: 2024,
+        firstOpenedAt: '2024-01-01',
+      })
+      render(<YearView />)
+
+      const bar = screen.getByTestId('year-progress-bar')
+      expect(bar).toHaveTextContent('3 of 167 days so far')
+      expect(bar).not.toHaveTextContent(/streak/i)
     })
 
     it('should render HeatmapLegend on mobile', () => {
@@ -546,11 +913,12 @@ describe('YearView', () => {
     })
 
     it('should show year navigation on mobile', () => {
+      useCalendarStore.setState({ activities: [AN_ACTIVITY] })
       render(<YearView />)
 
       expect(screen.getByLabelText('Previous year')).toBeInTheDocument()
       expect(screen.getByLabelText('Next year')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Go to current year' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Go to today' })).toBeInTheDocument()
     })
 
     it('offers the same two ways of reading the year', () => {
@@ -737,6 +1105,159 @@ describe('YearView', () => {
       fireEvent.click(screen.getByRole('button', { name: 'By activity' }))
 
       expect(screen.queryByTestId('month-completion')).not.toBeInTheDocument()
+    })
+  })
+
+  // The month we are in is counted over its days up to today, the same rule as "This
+  // Month" in the statistics (lib/monthCompletion). Four days marked by 20 November used
+  // to read 13% here, four of thirty, and 20% there, four of twenty.
+  describe('the month completion figure', () => {
+    const ACTIVITY: Activity = {
+      id: '1',
+      name: 'Exercise',
+      color: '#22c55e',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    }
+    const marked = (...dates: string[]): ActivityLog[] =>
+      dates.map((date) => ({ id: date, activityId: '1', date, completed: true, createdAt: date }))
+
+    beforeEach(() => {
+      vi.setSystemTime(new Date(2026, 10, 20, 12))
+      useCalendarStore.setState({
+        activities: [ACTIVITY],
+        logs: marked(
+          '2026-10-01',
+          '2026-10-31',
+          '2026-11-02',
+          '2026-11-05',
+          '2026-11-11',
+          '2026-11-20'
+        ),
+        selectedYear: 2026,
+      })
+    })
+
+    it('counts the current month over its days so far, and a past one over all of them', () => {
+      render(<YearView />)
+
+      const row = within(screen.getByTestId('month-completion'))
+      expect(row.getByRole('button', { name: 'View Nov 2026, 20% complete' })).toBeInTheDocument()
+      expect(row.getByRole('button', { name: 'View Oct 2026, 6% complete' })).toBeInTheDocument()
+      expect(
+        row.getByRole('button', { name: 'View Dec 2026, not started yet' })
+      ).toBeInTheDocument()
+    })
+
+    it('gives the phone the same figure on the month card', () => {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockImplementation((query: string) => ({
+          matches: false, // < 640px → mobile
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      })
+      render(<YearView />)
+
+      const cards = screen.getAllByTestId('month-card')
+      expect(cards[10]).toHaveAccessibleName(
+        'November 2026: 4 of 20 days active, 20%. Tap to view month.'
+      )
+      expect(within(cards[10]).getByTestId('month-card-stats')).toHaveTextContent('4/20 · 20%')
+      expect(cards[9]).toHaveAccessibleName(
+        'October 2026: 2 of 31 days active, 6%. Tap to view month.'
+      )
+      // A month that has not begun says so, as the row does, and not "0 of 31".
+      expect(cards[11]).toHaveAccessibleName('December 2026: not started yet. Tap to view month.')
+      expect(within(cards[11]).getByTestId('month-card-stats')).toHaveTextContent(/^–$/)
+    })
+
+    // The month a person started in counts from their first day, as "This Month" does
+    // (lib/monthCompletion). Somebody who began on 19 November with six of seven days done
+    // read 6 of 25, 24%, on 25 November. The month before keeps its 31 days: only the
+    // month of the first day changes.
+    describe('in the month the person started', () => {
+      beforeEach(() => {
+        vi.setSystemTime(new Date(2026, 10, 25, 12))
+        useCalendarStore.setState({
+          firstOpenedAt: '2026-11-19',
+          firstDayKept: null,
+          logs: marked(
+            '2026-11-19',
+            '2026-11-20',
+            '2026-11-21',
+            '2026-11-23',
+            '2026-11-24',
+            '2026-11-25'
+          ),
+        })
+      })
+      afterEach(() => {
+        // In act: this runs before the shared cleanup, with the component still on screen.
+        act(() => useCalendarStore.setState({ firstOpenedAt: null }))
+      })
+
+      it('counts it from the first day in the row of months', () => {
+        render(<YearView />)
+
+        const row = within(screen.getByTestId('month-completion'))
+        expect(row.getByRole('button', { name: 'View Nov 2026, 86% complete' })).toBeInTheDocument()
+        // October is wholly before the first day: no figure, as a month still to come.
+        expect(
+          row.getByRole('button', { name: 'View Oct 2026, not started yet' })
+        ).toBeInTheDocument()
+      })
+
+      // The year bar too, and only in the year the person started (YearProgressBar). It is
+      // drawn on the phone.
+      it('counts the year bar from the first day', () => {
+        window.matchMedia = ((query: string) => ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })) as unknown as typeof window.matchMedia
+        render(<YearView />)
+
+        expect(screen.getByTestId('year-progress-bar')).toHaveTextContent(
+          /^6 of 7 days so far · 86%/
+        )
+      })
+
+      it('counts it from the first day on the phone month card', () => {
+        window.matchMedia = ((query: string) => ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })) as unknown as typeof window.matchMedia
+        render(<YearView />)
+
+        const cards = screen.getAllByTestId('month-card')
+        expect(cards[10]).toHaveAccessibleName(
+          'November 2026: 6 of 7 days active, 86%. Tap to view month.'
+        )
+        expect(within(cards[10]).getByTestId('month-card-stats')).toHaveTextContent('6/7 · 86%')
+        // October and every month before it in the year: the dash of a month still to come.
+        expect(cards[9]).toHaveAccessibleName('October 2026: not started yet. Tap to view month.')
+        expect(within(cards[9]).getByTestId('month-card-stats')).toHaveTextContent(/^–$/)
+        expect(within(cards[0]).getByTestId('month-card-stats')).toHaveTextContent(/^–$/)
+      })
     })
   })
 })

@@ -2,6 +2,7 @@ import { useMemo, useCallback, memo } from 'react'
 import { formatDate } from '../../lib/dates'
 import { useToday } from '../../lib/today'
 import { calculateHeatmapLevel, getHeatmapColor } from '../../lib/colors'
+import { habitsThatExistedOn } from '../../lib/activityYear'
 import type { Activity } from '../../types'
 
 const MONTHS_FULL = [
@@ -98,7 +99,8 @@ export const MonthHeatmapDetail = memo(function MonthHeatmapDetail({
   onDateSelect,
   onMonthChange,
 }: MonthHeatmapDetailProps) {
-  const totalActivities = activities.length
+  // The habits that existed on each day, not the ones that exist now.
+  const existedOn = useMemo(() => habitsThatExistedOn(activities), [activities])
 
   // The app's day, not the clock's: see useTodayDate.
   const today = useToday()
@@ -108,10 +110,10 @@ export const MonthHeatmapDetail = memo(function MonthHeatmapDetail({
     // Enrich with heatmap levels
     return baseCells.map((cell) => {
       const completedCount = logsByDate.get(cell.dateStr) || 0
-      const level = calculateHeatmapLevel(completedCount, totalActivities)
+      const level = calculateHeatmapLevel(completedCount, existedOn(cell.dateStr, completedCount))
       return { ...cell, level }
     })
-  }, [year, month, totalActivities, logsByDate, today])
+  }, [year, month, existedOn, logsByDate, today])
 
   const handlePrevMonth = useCallback(() => {
     if (month === 0) {

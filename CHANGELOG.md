@@ -3,6 +3,361 @@
 What changed in each release, for the people who use Daylo. Earlier versions are not
 listed: this file starts at 1.1.2, when the first change worth warning about arrived.
 
+## 1.6.4
+
+**A setting that cannot be read no longer keeps you from your data.** When the color of
+completed days or the place of the Activities button could not be read, Daylo now opens
+with the default instead of the "could not open your
+data" screen. And if a newer version saved a color this one does not know, pressing Green
+in Settings now makes it green.
+
+**A busy day in the month fits its square on a phone.** With twelve or more activities
+done on one day, the count beside the dots could run past the edge of the day on a narrow
+phone. Now the day shows one dot and the count of the rest, so it fits and still
+adds up.
+
+**The notice that Daylo could not save is shorter and leaves the Activities button free.**
+On a phone or tablet it used to cover the button at the top until it was closed. Now it is
+one sentence, "Daylo could not save your last changes", with "Export a backup" right after
+it. It also goes away by itself after 10 seconds, and a ring
+around its close button shows how long is left. It waits while your pointer, your finger or
+the keyboard focus is on it, and if Daylo still cannot save five minutes later, it comes back.
+
+**A day that has not happened yet can no longer be ticked by mistake.** Before, you could open
+tomorrow or any later day and tick its activities, and nothing told you. Now its activities
+are shown but cannot be ticked, and one line says "This day hasn't happened yet." When that
+day comes, it opens as usual. Anything you ticked on a future day with an earlier version
+stays as it was until that day comes.
+
+**When Daylo cannot open your data, you can now start again once your copy is saved.**
+Before, the screen that says "Daylo could not open your data" let you save a copy and
+write to us, and then it came back every time you opened Daylo until someone answered.
+Now, once the copy is saved, a second button starts again with an empty Daylo, so you can
+keep using it meanwhile. When the copy was downloaded rather than saved through a save
+window, you first tick "I have the saved file", because a download can fail without Daylo
+knowing. The copy you saved stays where you put it, and you can import it later if it can
+be repaired. Starting again keeps the anonymous check-in off if you had turned it off, and
+keeps your daily reminder only if it was on. In the app on your computer or phone, the
+message for when Daylo cannot reach its storage no longer talks about private windows and
+site data, which only a browser has: it says to close Daylo and open it again, and gives
+our address.
+
+**When something goes wrong, Daylo says your data is safe and offers a copy.** The screen
+used to say "Something went wrong" and asked you to reload the page, which an app does not
+have. Now it says "Daylo ran into a problem", that your data is still on this device, and
+offers "Open again" and "Save a copy", with our address to send it to, so you can send us
+your data even if the problem keeps coming back.
+
+**Activity names in the sidebar have more room.** On a computer without a touch screen,
+the edit and delete buttons, which only show when you point at an activity, used to keep their space
+even while hidden, and names were cut after about fourteen characters. Now a name has the
+whole row, and pointing at one that is still too long shows it in full.
+
+On a phone, a tablet or a computer with a touch screen, each activity now shows one button,
+the pencil. Deleting is inside it, with the same question and the same Undo. A long name
+now takes up to two lines before it is cut.
+
+**Daylo now shows you at most one thing per visit that you did not ask for.** Before,
+closing one message could bring up another right behind it. On Android, closing the
+rating question you opened from "Send feedback" could be followed by the offer of a daily
+reminder, and the new version sheet and the reminder offer could both come up the same
+day. Now the rating question, the reminder offer, the new version message and the note
+about what changed take turns: once one of them has come up, the others wait for your next
+visit, and none of them comes up over something else you have open. If Daylo could not save your
+changes, that notice comes first, and the others wait until saving works again. A new
+visit starts each time you open Daylo, on a new day, or when you come back to it after
+more than half an hour out of sight (minimized, or on a phone, in another app). Asking for
+the rating question yourself still opens it right away.
+
+## 1.6.3
+
+**Deleting an activity says which one and how many days go with it, and can be undone.**
+Before, the question only asked "Are you sure you want to delete this activity?", and once
+you said yes it was gone for good. Now it names the activity and counts its days, for
+example "Delete "Read 20 minutes"? Its 6 logged days will be deleted too." After you delete
+it, its row stays in the list for a few seconds, struck through, with Undo. Undo brings it
+back in its place with all its days, so your streak is as it was. On a computer, Ctrl+Z or
+Cmd+Z does the same.
+
+**After an update, Daylo says what changed.** The first time you open a new version, a
+card at the top says which version you are on now and what it brings. On a phone or
+tablet it is one line, and "What's new" opens the rest. It comes up once, and not at all
+on a new installation. Settings, under About, also has "What's new in" this version, which
+opens the full list of changes.
+
+**Completed days in the month are filled with a soft color.** At a glance you can see
+which days had something done, without counting the dots. Choose the color in Settings,
+under Calendar: green, blue, purple, pink or yellow, or None to keep the month as it was.
+The year stays green.
+
+**On a phone or tablet, the Activities button is now at the top, where it covers no day.**
+It sits beside Year and Month and is always there, even before you add your first activity. The
+round button in the bottom corner could sit on top of a day in the month. If you prefer it
+there, choose Settings, then Calendar, then Activities button, and pick Bottom corner. The
+calendar then leaves room under the last row so you can scroll every day into view.
+
+## 1.6.2
+
+**On Android, if you installed Daylo from its website, a new version is announced in a small sheet that you can close, and then waits in the menu.**
+Before, a strip above the calendar said a new version was out. It pushed the month down and cut
+off the bottom of the current week. Now a sheet comes up once, at a quiet moment and never on top
+of anything else, with Later and Download. After you close it, a green dot on the three dots and
+an "Update to" entry at the top of the menu keep the offer until you install the new version.
+
+**In Settings, your version and the new one each have their own row, and the button says which version it gets.**
+Before, About showed your version with a Download or Update button beside it, which looked like
+it would fetch the version you already have, and the new version was named in a separate line
+underneath. Now "Your version" and "New version" sit in two rows, and the button names the
+version it fetches: "Update to" and the number where Daylo can update itself, "Download" and the
+number on Android and on computers where it cannot. When there is nothing new, "Up to date" sits
+under the label and About takes less room. On a computer, Settings now also offers the update
+while the notice above the calendar is still showing, and "Restart to finish" if it was
+installed but Daylo could not reopen by itself.
+
+**A double click on a day opens the day, and nothing else.**
+Many calendars open a day with a double click. In Daylo the first click opened the day and the
+second one landed on the window that had just appeared. It could tick an activity you had not
+done, open the form for a new one, or close the window again. Now the window ignores clicks for
+a moment as it opens, so the second click goes nowhere. Escape and the back button still close
+it straight away.
+
+**Closing Today or Settings puts you back where you were, and Import and Export now open with you inside them.**
+Before, on a Mac, opening the Today bar or the gear with a click and closing it with Escape left
+you nowhere in particular, so the next Tab started again from the top of the page. Now you are
+back on the bar or the gear you clicked, with the outline that shows where you are when you used
+the keyboard to close it. Import, Export, editing an activity and the question before deleting one
+used to open with you still on the page behind them, so nothing told a screen reader they had
+opened until you pressed Tab. Now they take you in as they open. Import, Export and editing an
+activity put you on the window itself, so a screen reader says its title first and an Enter
+pressed too soon does nothing; the next Tab goes to its close button. The question before deleting
+starts on Cancel.
+
+**On Android, the back button closes the menu instead of leaving Daylo.**
+With the ⋮ menu open, pressing back closed the whole app. Now it closes the menu, the same as
+tapping outside it, and you stay where you were. With the menu closed, back works as it always did.
+
+**On a phone, the day sheet no longer shows a grey bar at the top that did nothing.**
+Before, the sheet where you tick off a day had the same small bar as the activities sheet, which
+usually means you can drag the sheet down to close it. Dragging it did nothing. Now the sheet opens
+straight on the date, and closes as before with the cross, Done or a tap outside.
+
+**Daylo says less where a number said nothing, a run starts at two days in a row, and Import asks you to choose a file.**
+Before, an activity with no run going read "41 days · 0 streak", a single day read "1 streak",
+and in your first month the year said "Best: Dec" about the only month there was. Now a run is
+only mentioned from two days in a row: the streak at the top of the screen appears on your
+second day in a row, and beside each activity the line gives just the days until then. The best
+month waits until you have days done in two different months. On a phone, Import used to say "Drop
+your backup file here" and "or click to browse", which a phone cannot do. Now it says "Choose
+your backup file".
+Once a file is in, it says "Choose a different file" on a phone and on a computer alike.
+
+**When Daylo cannot save, the warning now has an Export button.**
+If your device refuses to save, for example because its storage is full, Daylo used to show
+a red message asking you to open Settings and export a backup. It now shows a warning at the
+top of the screen with an Export button that opens Export straight away, so nothing is
+lost while you look for it. The warning stays at the top of the screen, over whatever you
+have open and however far down the page you are, until you press Export, close it, or Daylo
+can save again; if saving fails again later, it comes back. While it is there nothing
+else pops up over it, and closing it does not bring up another message in its place: news of
+a new version waits for the next time you open Daylo, and you can still update from Settings
+in the meantime.
+
+**Tapping the reminder now shows today on top, even with Export or Import open.**
+If Export or Import was open when you tapped the daily reminder, it stayed on top of
+today's list, and going back closed a list you never saw. Now they close and today's list
+is what you see.
+
+**The "How is it going?" question no longer pops up over other screens.**
+It used to appear on top of Import, or disappear when you opened a day and come back when
+you closed it. Now it waits until nothing else is open, and if something hides it, it does
+not come back on its own. You can still answer it any time from "Send feedback" in
+Settings.
+
+**On Android, "Daily reminder" in the ⋮ menu takes you straight to the reminder.**
+The menu's two entries, "Daily reminder" and "Settings", used to open exactly the same screen.
+Now "Daily reminder" opens Settings with the reminder ready to change. The ⋮ is also there as soon
+as Daylo opens, instead of starting as a gear and changing shape a moment later.
+
+**The choices in Export and Import are drawn in Daylo's green.**
+The round buttons for the file format and for how to import took the colour of the system theme,
+which on some Linux desktops was orange. They now match the rest of the app.
+
+## 1.6.1
+
+**The Today bar in the month view stands out more, and its corners are even.**
+It now has a darker green edge, so it is easier to find at a glance, and when "Yesterday is
+still open" sits next to it the corners of both come out clean. Closing a day with a tap no
+longer leaves a thick green outline around the bar; that outline now only appears when you
+move around with a keyboard.
+
+**On phones, the year's percentage now sits next to the days it comes from.**
+The line under the year bar used to show "Best: Oct" with the year's percentage right after
+it, so it was easy to read that number as October's. Now it reads "56 of 329 days so far ·
+17%" on the left, and "Best: Oct" stands on its own on the right.
+
+**Moving around with the keyboard now stays inside whatever is open.**
+With a day, Settings or another panel open, pressing Tab or Shift+Tab used to wander off
+into the calendar behind it. Now the first press goes into the panel and every press after
+that moves to the next button or field inside it, with an outline showing where you are,
+until you close it. This holds on a Mac too, where Tab used to skip buttons and slip out,
+and on Linux, where Shift+Tab slipped out of panels and left the menu open. Closing a panel
+you opened with the keyboard puts you back on the button that opened it: after Escape it is
+outlined so you can carry on, and after a tap outside it no outline is left behind.
+
+**The flame next to your streak now grows as the streak does.**
+It starts small on the first day and changes as the days add up: it lights up inside after a
+week, turns to fire after a month, becomes a bonfire after half a year and turns blue after a
+whole year. Until today is logged it still shows as an outline, in the colour it has reached.
+If the streak breaks, the flame starts small again.
+
+**The month view says Today once, and the Today bar now brings you back to this month.**
+The month used to show a Today button next to the arrows as well as the Today bar, and in
+this month the button did nothing. The button is gone, and the arrows stay on the right of
+the month card. When you look at another month, the Today bar stays in its place, in white
+with today's date; tap it to come back to this month. On your first day, before you add an
+activity, the year view no longer shows a second Today next to "Add your first activity".
+
+**The month view now says how the month is going, right by its name.**
+Under the month's name on a phone, and next to it on a computer, a short line reads "17 of
+25 days so far": the days you did something, out of the days the month has had. A month
+that is over reads "20 of 31 days", and it follows you as you move between months. When a
+month has no days done yet, the line stays out of the way. The month you started using
+Daylo now counts from your first day, so on day one with everything done it says "1 of 1"
+instead of "1 of 25", and the year you started counts from that day too. "This Month" in
+the statistics, that month's card in the year view and the year's progress bar count the
+same way, so they all agree.
+
+**Ticking a day no longer leaves a blank window when your saved data holds certain old
+dates.**
+Records brought in from some older backups could carry dates written in a way Daylo itself
+never uses, such as "2026/11/01". The app opened as usual, but the moment you ticked a day
+the whole window went white. Now ticking works as it should, and those records, and the
+backups that hold them, are kept exactly as they are.
+
+## 1.6.0
+
+**The month view now shows the end of the month before when the 1st falls on a Sunday.**
+Those months used to start flat against the edge of the grid, so on the 2nd almost
+everything you had done was on the previous screen. If you had turned up four days running,
+the calendar you opened looked empty.
+
+**Adding a habit no longer fades the days you already finished.** A day was shaded by how
+many of your habits you had done that day, counted against the habits you have now, so
+creating a new one turned the months behind you paler even though nothing about them had
+changed. Each day is now read against the habits that existed when you lived it.
+
+**Your run of days is now at the top of the screen, at every window size.** It says how
+many days in a row you have logged something, and a small flame says whether today is
+already one of them: hollow until you log something today, filled once you do. If you have
+no run going, there is nothing there.
+
+**Today's circle now shows whether you have logged today.** It used to be filled green from
+the moment the day started, so the one bright thing on the calendar said you had done
+something when you had not. Now it is a dashed outline until you log anything, and filled
+once you do.
+
+**Statistics now shows three figures: Active Days, This Month and Longest Streak.** Your
+current streak is no longer repeated there, or in the line under the year on a phone, and
+Longest Streak takes the full width of the panel.
+
+**The month you are in now shows the same percentage everywhere.** The Year view counted
+it over all of its days, including the ones still to come, while Statistics counted only
+the days so far, so four days logged by the 20th of November read 13% in one place and 20%
+in the other. Now every place counts the current month up to today, and a month that is
+over across all of its days. A month that has not started yet shows a dash everywhere,
+instead of 0%.
+
+**On Android, tapping the daily reminder opens today, ready to log.**
+It used to open Daylo wherever you had left it, so you still had to find today and tap it.
+Now the tap opens today's list, whether Daylo was still open in the background or not, and
+puts it in front of Settings or the summary of your run, if either was open.
+
+**The reminder no longer asks on a day you already logged.**
+If you log before its time, it waits until tomorrow. Take back the day's last tick and it
+comes back for today, if its time has not passed yet. It still comes every day you do not
+open Daylo.
+
+**A no to notifications is no longer a dead end.**
+Android stops asking after you say no twice. The reminder's switch now says notifications
+are off for Daylo and takes you to the phone's notification settings. Allow them there,
+come back, and the reminder is on, without restarting Daylo. In the phone's settings, the
+reminder now shows as "Daily reminder" instead of "Default".
+
+**Daylo no longer closes by itself right after opening on slower Android phones.** When
+the phone was busy while Daylo started, the app could shut about ten seconds later, before
+you could do anything. Now it opens as usual, however long the phone takes.
+
+**If Daylo cannot make sense of what it saved, it no longer starts empty on top of it.** A
+saved file in a shape Daylo did not expect used to open as a brand new app, and that empty
+app was saved over your days straight away. Now it shows the screen that lets you keep a
+copy of that file instead, and leaves the file as it was.
+
+**A saved file with something of the wrong kind in it no longer opens to a blank screen.**
+If part of what Daylo saved was not the kind of thing Daylo expects there, such as a word
+where a number belongs, the app showed nothing at all. Now it shows that same screen, so
+you can keep a copy, and the file stays as it was.
+
+**The anonymous check-in now also says whether you have started a habit.** It is only a
+yes or a no: never how many habits you have, or what they are. Settings lists everything
+the check-in sends under What gets sent, and you can turn it off there at any time.
+
+**On Android 15, the buttons at the bottom are no longer under the navigation bar.**
+With the three navigation buttons, the bar covered the green button, the day's Done, and
+the buttons of messages and questions, and the clock and battery sat over the top of the
+screen. Everything now stays clear of both bars, with buttons or with gestures.
+
+**In the Year view, Today takes you to today.**
+It used to only move to this year, so on this year it did nothing. Now it always opens the
+month with today in it, where today can be logged.
+
+**Tap your run of days at the top of the screen to see more about it.** It opens a short
+summary: your run right now, the longest you have ever had, and which of the last 14 days
+you logged something on. When the run you are on is your longest, it says so.
+
+**The Today bar is now there at every window size.**
+It used to show only on a phone. On a window between a phone and a full desktop, which is
+where Daylo opens on many computers, nothing on screen said where to log today. Now the
+bar sits above the calendar at every width, one tap from today.
+
+**After a run of three days or more, the morning after you miss a day, Daylo tells you that yesterday can still be saved.**
+When a run of three days or more stopped yesterday, a row joins Today above the calendar:
+"Yesterday is still open", with the number of days in a row that logging it will make.
+Tapping it opens yesterday, which says the same, and once you tick something it shows the
+run you kept. The row goes away by itself once yesterday is logged, or the next day.
+On the calendar, yesterday gets a thin grey dashed outline, lighter than today's, so the
+two are not mistaken for each other. On any other morning nothing changes.
+
+**Your first day now starts at the top of the screen.** With no activities yet, the Today
+bar says "Add your first activity", and tapping it opens today with the name field ready.
+The activity you add is marked for that day, and the sheet tells you once that today is
+in. The next morning the bar says what logging today will make: two days in a row. Before,
+the only hint was a grey line under the calendar, and most ways in left today empty with
+four zeros underneath. The Today square is now dashed until you log something and filled
+once you have, the same as the calendar, and the round button on phones waits until there
+is an activity to manage.
+
+**On Android, Daylo offers the daily reminder for nine in the evening, once your first day is in.**
+It still asks on the day you add your first activity, but only after you close that day, not
+over it while you are still logging, and it suggests nine in the evening instead of the next
+hour. Closing it without answering no longer counts as a no: it asks again on a later day,
+after you log something, and after the third time it stops. "Not now" still means no.
+
+**Daylo no longer puts a line about the anonymous check-in at the top of the screen.** It
+used to appear once on each installation: the first time a new installation opened, or
+the first time after updating from a version that did not have the check-in yet. The
+check-in works as before: on for new installations, off if you updated from a version
+without it. You can see what it sends, and turn it on or off, in Settings, under Anonymous
+check-in.
+
+**Daylo no longer offers the daily reminder to someone who has already turned it on.**
+If you turned the reminder on in Settings, the offer could still ask you about it, and it
+could ask again after you turned the reminder off. Now turning it on or off in Settings
+counts as your answer, and you are not asked.
+
+## 1.5.5
+
+**Daylo from Google Play installs as an app of its own.** It is the same Daylo, but it does not update the copy you got from the website, and that copy does not update it. Daylo from the website keeps updating as before. To move your days from one to the other, use Export, then Import.
+
 ## 1.5.4
 
 **Daylo from Google Play reminds you around the time you chose.** On recent phones Android picks the exact moment, as it does for most apps, and the settings screen says so instead of offering a phone setting that would not list Daylo. Daylo from the website keeps working as before, including on-time reminders for anyone who allowed them. The Google Play version also never offers updates from anywhere else. Google Play keeps it up to date.

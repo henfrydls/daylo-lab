@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DailyReminder } from './DailyReminder'
 import { useCalendarStore } from '../../store'
-import type { Activity } from '../../types'
+import { useDailyReminder, useOpenDialogs } from '../../hooks'
+import { Modal } from '../ui'
+import type { Activity, ActivityLog } from '../../types'
+import { formatDate } from '../../lib/dates'
 
 const enableReminder = vi.hoisted(() => vi.fn())
 const refreshReminder = vi.hoisted(() => vi.fn())
@@ -51,6 +54,31 @@ function firstHabitOnAndroid() {
   })
 }
 
+const aLog = (activityId: string, date: string): ActivityLog => ({
+  id: `${activityId}-${date}`,
+  activityId,
+  date,
+  completed: true,
+  createdAt: `${date}T12:00:00.000Z`,
+})
+
+/**
+ * The moment the offer is for: the Android app, a habit, and in this session something was
+ * just ticked and nothing else is open.
+ */
+function tickedOnAndroid() {
+  firstHabitOnAndroid()
+  useCalendarStore.setState({
+    logs: [aLog('a', '2026-10-09')],
+    reminderLastTickDay: '2026-10-09',
+    reminderOfferDismissals: 0,
+    reminderOfferDismissedOn: null,
+    _tickedThisSession: true,
+    _reminderOfferClosed: false,
+    selectedDate: null,
+  })
+}
+
 const theOffer = () => screen.findByText('Remind me each evening?')
 const noOffer = () => expect(screen.queryByText('Remind me each evening?')).not.toBeInTheDocument()
 
@@ -80,18 +108,39 @@ beforeEach(() => {
     reminderHour: 21,
     reminderMinute: 0,
     reminderOffered: false,
+    reminderLastTickDay: null,
+    reminderOfferDismissals: 0,
+    reminderOfferDismissedOn: null,
+    _tickedThisSession: false,
+    _reminderOfferClosed: false,
+    _offerThisSession: null,
+    selectedDate: null,
   })
+  useOpenDialogs.setState({ open: 0 })
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('the one-time offer', () => {
   it('is not made where reminders do not exist', async () => {
-    useCalendarStore.setState({ activities: [anActivity('a')] })
+    tickedOnAndroid()
+    remindersAvailable.mockResolvedValue(false)
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
+
+    await settle()
+    noOffer()
+  })
+
+  // Turned on in Settings before the offer came: there is nothing left to offer.
+  it('is not made while the reminder is already on', async () => {
+    tickedOnAndroid()
+    useCalendarStore.setState({ reminderEnabled: true })
+
+    render(<DailyReminder canAsk />)
 
     await settle()
     noOffer()
@@ -99,99 +148,317 @@ describe('the one-time offer', () => {
 
   // Asking before there is a habit to be reminded about is asking about nothing.
   it('is not made before the first habit exists', async () => {
-    remindersAvailable.mockResolvedValue(true)
+    tickedOnAndroid()
+    useCalendarStore.setState({ activities: [] })
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await settle()
     noOffer()
   })
 
-  it('is made once the first habit exists', async () => {
-    firstHabitOnAndroid()
-    vi.setSystemTime(new Date(2026, 9, 9, 14, 37))
+  // As in 1.5.5: the first habit is enough, ticked on the day it is made, once the day
+  // sheet it was made in has closed (canAsk). Nothing waits for another day. Done through
+  // the store's own actions, the way the first day's sheet does it, so that no count the
+  // test seeds can stand in for the gesture.
+  it('is made on the first day, once the first habit is ticked and nothing is open', async () => {
+    remindersAvailable.mockResolvedValue(true)
+    const { rerender } = render(<DailyReminder canAsk={false} />)
+    await settle()
 
-    render(<DailyReminder />)
+    act(() => {
+      useCalendarStore.getState().addActivity('Read')
+      const [first] = useCalendarStore.getState().activities
+      useCalendarStore.getState().toggleLog(first.id, formatDate(new Date()))
+    })
+    await settle()
+    noOffer()
+
+    rerender(<DailyReminder canAsk />)
 
     expect(await theOffer()).toBeInTheDocument()
-    // The next hour on the hour, because the question is being asked now and a reminder
-    // later today is one that means something tonight.
-    expect(screen.getByText(/3:00 PM/)).toBeInTheDocument()
   })
 
-  // The guarantee the stored hour used to give, kept: somebody who went into Settings and
-  // picked a time before this was ever put has answered the question already, and must not
-  // be offered our suggestion over their choice.
-  it('offers the time the person picked, when they picked one', async () => {
-    firstHabitOnAndroid()
+  it('is made once something was ticked in this session and nothing is open', async () => {
+    tickedOnAndroid()
+
+    render(<DailyReminder canAsk />)
+
+    expect(await theOffer()).toBeInTheDocument()
+  })
+
+  // Not on opening the app: it comes after somebody has ticked in this session, which is
+  // the moment the question is about.
+  it('is not made in a session where nothing was ticked yet', async () => {
+    tickedOnAndroid()
+    useCalendarStore.setState({ _tickedThisSession: false })
+
+    render(<DailyReminder canAsk />)
+
+    await settle()
+    noOffer()
+  })
+
+  // The gesture, end to end: a tick in the session is what lets it open.
+  it('opens after a tick in this session', async () => {
+    tickedOnAndroid()
+    useCalendarStore.setState({ _tickedThisSession: false })
+    render(<DailyReminder canAsk />)
+    await settle()
+    noOffer()
+
+    act(() => useCalendarStore.getState().toggleLog('a', '2026-10-10'))
+
+    expect(await theOffer()).toBeInTheDocument()
+  })
+
+  // Unticking is not logging: it does not open the offer.
+  it('does not open after an untick', async () => {
+    tickedOnAndroid()
+    useCalendarStore.setState({ _tickedThisSession: false })
+    render(<DailyReminder canAsk />)
+    await settle()
+
+    act(() => useCalendarStore.getState().toggleLog('a', '2026-10-09'))
+
+    await settle()
+    expect(
+      useCalendarStore.getState().logs.some((l) => l.date === '2026-10-09' && l.completed)
+    ).toBe(false)
+    noOffer()
+  })
+
+  // Not on top of anything: the day sheet, Settings, the activities sheet, Export, Import.
+  // App says which with canAsk; it waits for all of them to close.
+  it('waits while something else is open', async () => {
+    tickedOnAndroid()
+    const { rerender } = render(<DailyReminder canAsk={false} />)
+    await settle()
+    noOffer()
+
+    rerender(<DailyReminder canAsk />)
+
+    expect(await theOffer()).toBeInTheDocument()
+  })
+
+  // Any other dialog, wherever it lives: the activity form or a delete confirmation in
+  // the sidebar's ActivityList are not in App's canAsk. Counted by the dialogs themselves.
+  it('waits while another dialog is open anywhere', async () => {
+    tickedOnAndroid()
+    const { rerender } = render(
+      <>
+        <Modal isOpen onClose={() => {}} title="New activity">
+          form
+        </Modal>
+        <DailyReminder canAsk />
+      </>
+    )
+    await settle()
+    noOffer()
+
+    rerender(
+      <>
+        <Modal isOpen={false} onClose={() => {}} title="New activity">
+          form
+        </Modal>
+        <DailyReminder canAsk />
+      </>
+    )
+
+    expect(await theOffer()).toBeInTheDocument()
+  })
+
+  // Once open it stays until answered or closed: canAsk turning false under it does not
+  // take it away, which would also bring it back later in the same session.
+  it('stays open when canAsk changes under it', async () => {
+    tickedOnAndroid()
+    const { rerender } = render(<DailyReminder canAsk />)
+    await theOffer()
+
+    rerender(<DailyReminder canAsk={false} />)
+    await settle()
+
+    expect(screen.getByText('Remind me each evening?')).toBeInTheDocument()
+    expect(useCalendarStore.getState().reminderOfferDismissals).toBe(0)
+  })
+
+  // Nine in the evening, whatever time it is asked at.
+  it('offers nine in the evening', async () => {
+    tickedOnAndroid()
     vi.setSystemTime(new Date(2026, 9, 9, 14, 37))
+
+    render(<DailyReminder canAsk />)
+
+    expect(await theOffer()).toBeInTheDocument()
+    expect(screen.getByText(/9:00 PM/)).toBeInTheDocument()
+  })
+
+  // Somebody who went into Settings and picked a time before this was ever put has
+  // answered the question already, and must not be offered ours over their choice.
+  it('offers the time the person picked, when they picked one', async () => {
+    tickedOnAndroid()
     useCalendarStore.setState({ reminderHour: 7, reminderMinute: 0, reminderTimeChosen: true })
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     expect(await theOffer()).toBeInTheDocument()
     expect(screen.getByText(/7:00 AM/)).toBeInTheDocument()
   })
 
-  // And at night it does not propose the next hour at all.
-  it('offers the evening when the next hour is the middle of the night', async () => {
-    firstHabitOnAndroid()
-    vi.setSystemTime(new Date(2026, 9, 9, 23, 30))
-
-    render(<DailyReminder />)
-
-    expect(await theOffer()).toBeInTheDocument()
-    expect(screen.getByText(/8:00 PM/)).toBeInTheDocument()
-  })
-
   it('is not made twice', async () => {
-    firstHabitOnAndroid()
+    tickedOnAndroid()
     useCalendarStore.setState({ reminderOffered: true })
 
-    render(<DailyReminder />)
-
-    await settle()
-    noOffer()
-  })
-
-  // Somebody who makes their first habit after the check-in has already asked something
-  // meets both questions in one sitting otherwise. The session belongs to whoever asked
-  // first, and this one waits for the next.
-  it('stands down in a session the check-in already took', async () => {
-    firstHabitOnAndroid()
-    useCalendarStore.setState({ _offerThisSession: 'checkin' })
-
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await settle()
     noOffer()
   })
 })
 
-describe('answering the offer', () => {
-  // Yes means yes to the time on the dialog, not to whatever is in the store. They were
-  // the same thing when the dialog read the store; now that it proposes a time of its own,
-  // scheduling anything else would be scheduling something nobody agreed to.
-  it('turns the reminder on at the time it offered', async () => {
-    firstHabitOnAndroid()
-    vi.setSystemTime(new Date(2026, 9, 9, 14, 37))
+/**
+ * Somebody who decided in Settings has answered the question the offer asks. Turning the
+ * reminder off afterwards, by hand or because the phone took the permission away, does not
+ * make it a question again.
+ */
+describe('the offer, after the reminder was decided in Settings', () => {
+  /** A habit, nothing ticked yet in this session, and nothing open. */
+  function readyToTick() {
+    tickedOnAndroid()
+    useCalendarStore.setState({ _tickedThisSession: false })
+  }
+
+  /** The tick that would open the offer, if it were owed. */
+  async function tick() {
+    act(() => useCalendarStore.getState().toggleLog('a', '2026-10-10'))
+    await settle()
+  }
+
+  it('is not made after the switch was turned on and then off again', async () => {
+    readyToTick()
     enableReminder.mockResolvedValue({ outcome: 'on' })
-    render(<DailyReminder />)
+    const { result } = renderHook(() => useDailyReminder())
+    await act(async () => {
+      await result.current.turnOn(21, 0)
+    })
+    await act(async () => {
+      await result.current.turnOff()
+    })
+    expect(useCalendarStore.getState().reminderEnabled).toBe(false)
+
+    render(<DailyReminder canAsk />)
+    await settle()
+    await tick()
+
+    noOffer()
+  })
+
+  it('is not made after the switch was turned on and the phone then turned it off', async () => {
+    readyToTick()
+    enableReminder.mockResolvedValue({ outcome: 'on' })
+    const { result } = renderHook(() => useDailyReminder())
+    await act(async () => {
+      await result.current.turnOn(21, 0)
+    })
+    // Opening the app arms it again, and the permission is gone.
+    refreshReminder.mockResolvedValue(false)
+
+    render(<DailyReminder canAsk />)
+    await waitFor(() => expect(useCalendarStore.getState().reminderEnabled).toBe(false))
+    await tick()
+
+    noOffer()
+  })
+
+  // The one way off that is neither the switch nor the phone at start: a new time the
+  // phone refuses to schedule. Only the mark made when it was turned on covers it.
+  it('is not made after it was turned on and a new time was refused', async () => {
+    readyToTick()
+    enableReminder.mockResolvedValue({ outcome: 'on' })
+    const { result } = renderHook(() => useDailyReminder())
+    await act(async () => {
+      await result.current.turnOn(21, 0)
+    })
+    enableReminder.mockResolvedValue({ outcome: 'failed', reason: 'no' })
+    await act(async () => {
+      result.current.changeTime(20, 0)
+    })
+    await waitFor(() => expect(useCalendarStore.getState().reminderEnabled).toBe(false))
+
+    render(<DailyReminder canAsk />)
+    await settle()
+    await tick()
+
+    noOffer()
+  })
+
+  it('is still made after the switch failed to turn on', async () => {
+    readyToTick()
+    enableReminder.mockResolvedValue({ outcome: 'failed', reason: 'no' })
+    const { result } = renderHook(() => useDailyReminder())
+    await act(async () => {
+      await result.current.turnOn(21, 0)
+    })
+
+    render(<DailyReminder canAsk />)
+    await settle()
+    await tick()
+
+    expect(await theOffer()).toBeInTheDocument()
+  })
+
+  // A copy that turned it on in Settings before this was kept has never been marked.
+  // While it is on, the rule itself holds the offer back; these are the two ways it goes
+  // off.
+  it('is not made on a copy that had it on from before, once it is turned off', async () => {
+    readyToTick()
+    useCalendarStore.setState({ reminderEnabled: true })
+    const { result } = renderHook(() => useDailyReminder())
+    await act(async () => {
+      await result.current.turnOff()
+    })
+
+    render(<DailyReminder canAsk />)
+    await settle()
+    await tick()
+
+    noOffer()
+  })
+
+  it('is not made on a copy that had it on from before, once the phone turns it off', async () => {
+    readyToTick()
+    useCalendarStore.setState({ reminderEnabled: true })
+    refreshReminder.mockResolvedValue(false)
+
+    render(<DailyReminder canAsk />)
+    await waitFor(() => expect(useCalendarStore.getState().reminderEnabled).toBe(false))
+    await tick()
+
+    noOffer()
+  })
+})
+
+describe('answering the offer', () => {
+  // Yes means yes to the time on the dialog.
+  it('turns the reminder on at nine in the evening', async () => {
+    tickedOnAndroid()
+    enableReminder.mockResolvedValue({ outcome: 'on' })
+    render(<DailyReminder canAsk />)
     await theOffer()
 
     await userEvent.click(screen.getByText('Turn on'))
 
-    expect(enableReminder).toHaveBeenCalledWith(15, 0)
+    expect(enableReminder).toHaveBeenCalledWith(21, 0)
     await waitFor(() => expect(useCalendarStore.getState().reminderEnabled).toBe(true))
-    expect(useCalendarStore.getState().reminderHour).toBe(15)
+    expect(useCalendarStore.getState().reminderHour).toBe(21)
+    expect(useCalendarStore.getState().reminderOffered).toBe(true)
   })
 
   it('turns it on at the time the person picked, when they picked one', async () => {
-    firstHabitOnAndroid()
-    vi.setSystemTime(new Date(2026, 9, 9, 14, 37))
+    tickedOnAndroid()
     useCalendarStore.setState({ reminderHour: 7, reminderMinute: 0, reminderTimeChosen: true })
     enableReminder.mockResolvedValue({ outcome: 'on' })
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
     await theOffer()
 
     await userEvent.click(screen.getByText('Turn on'))
@@ -200,10 +467,10 @@ describe('answering the offer', () => {
   })
 
   // "Not now" is an answer, not a postponement: it is recorded so the question does not
-  // come back on the second habit, or the third.
+  // come back.
   it('records a no without scheduling anything', async () => {
-    firstHabitOnAndroid()
-    render(<DailyReminder />)
+    tickedOnAndroid()
+    render(<DailyReminder canAsk />)
     await theOffer()
 
     await userEvent.click(screen.getByText('Not now'))
@@ -213,10 +480,87 @@ describe('answering the offer', () => {
     expect(useCalendarStore.getState().reminderEnabled).toBe(false)
   })
 
-  it('leaves the reminder off when the permission is refused', async () => {
-    firstHabitOnAndroid()
+  // Tapping outside, or Escape (the phone's back), is not an answer. It puts the question
+  // off to a later day with a tick, never the same day, and the third time counts as no.
+  it('is not spent by tapping outside, and waits for a tick on a later day', async () => {
+    tickedOnAndroid()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 9, 20, 0))
+    const { unmount } = render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.click(screen.getByTestId('confirm-dialog-backdrop'))
+
+    await waitFor(noOffer)
+    const state = useCalendarStore.getState()
+    expect(state.reminderOffered).toBe(false)
+    expect(state.reminderOfferDismissals).toBe(1)
+    expect(state.reminderOfferDismissedOn).toBe('2026-10-09')
+    expect(enableReminder).not.toHaveBeenCalled()
+
+    // The same day, in a new session with a new tick: still not.
+    unmount()
+    useCalendarStore.setState({ _offerThisSession: null, _reminderOfferClosed: false })
+    const second = render(<DailyReminder canAsk />)
+    act(() => useCalendarStore.getState().toggleLog('a', '2026-10-07'))
+    await settle()
+    noOffer()
+
+    // The next day, a tick: it comes back.
+    second.unmount()
+    vi.setSystemTime(new Date(2026, 9, 10, 20, 0))
+    useCalendarStore.setState({ _offerThisSession: null, _tickedThisSession: false })
+    render(<DailyReminder canAsk />)
+    await settle()
+    noOffer()
+    act(() => useCalendarStore.getState().toggleLog('a', '2026-10-10'))
+    expect(await theOffer()).toBeInTheDocument()
+  })
+
+  it('is not spent by Escape either', async () => {
+    tickedOnAndroid()
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(noOffer)
+    expect(useCalendarStore.getState().reminderOffered).toBe(false)
+    expect(useCalendarStore.getState().reminderOfferDismissals).toBe(1)
+  })
+
+  // Three closes without an answer is an answer.
+  it('counts the third close without an answer as no', async () => {
+    tickedOnAndroid()
+    useCalendarStore.setState({
+      reminderOfferDismissals: 2,
+      reminderOfferDismissedOn: '2026-10-08',
+    })
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(noOffer)
+    expect(useCalendarStore.getState().reminderOffered).toBe(true)
+  })
+
+  // An answer is not a close without one: "Not now" does not count towards the three.
+  it('does not count an answer as a dismissal', async () => {
+    tickedOnAndroid()
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.click(screen.getByText('Not now'))
+
+    await waitFor(noOffer)
+    expect(useCalendarStore.getState().reminderOfferDismissals).toBe(0)
+  })
+
+  it('leaves the reminder off when the permission is refused, and counts that as answered', async () => {
+    tickedOnAndroid()
     enableReminder.mockResolvedValue({ outcome: 'permission-denied' })
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
     await theOffer()
 
     await userEvent.click(screen.getByText('Turn on'))
@@ -225,13 +569,104 @@ describe('answering the offer', () => {
     expect(useCalendarStore.getState().reminderEnabled).toBe(false)
     expect(useCalendarStore.getState().reminderOffered).toBe(true)
   })
+
+  // A call that threw is not an answer from the phone: say it did not work, and keep the
+  // offer owed for another time.
+  it('keeps the offer owed when turning it on throws, and says so', async () => {
+    tickedOnAndroid()
+    enableReminder.mockRejectedValue(new Error('bridge gone'))
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.click(screen.getByText('Turn on'))
+
+    await waitFor(() => expect(showToast).toHaveBeenCalled())
+    expect(showToast.mock.calls[0][0]).toMatch(/could not set the reminder/i)
+    expect(useCalendarStore.getState().reminderOffered).toBe(false)
+    expect(useCalendarStore.getState().reminderEnabled).toBe(false)
+    // An attempted answer is not a dismissal either.
+    expect(useCalendarStore.getState().reminderOfferDismissals).toBe(0)
+  })
+
+  // The dialog stays in the page while it leaves, and its backdrop still takes taps.
+  it('counts a double tap beside it as one close', async () => {
+    tickedOnAndroid()
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    const backdrop = screen.getByTestId('confirm-dialog-backdrop')
+    await userEvent.dblClick(backdrop)
+
+    expect(useCalendarStore.getState().reminderOfferDismissals).toBe(1)
+  })
+
+  it('does not count a tap beside it after "Not now" as a close', async () => {
+    tickedOnAndroid()
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.click(screen.getByText('Not now'))
+    await userEvent.click(screen.getByTestId('confirm-dialog-backdrop'))
+
+    expect(useCalendarStore.getState().reminderOfferDismissals).toBe(0)
+  })
+
+  // On Android the process lives for days: closed today, it is asked again after a tick
+  // on a later day without the app being restarted.
+  it('comes back on a later day in the same session', async () => {
+    tickedOnAndroid()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 9, 20, 0))
+    render(<DailyReminder canAsk />)
+    await theOffer()
+    await userEvent.click(screen.getByTestId('confirm-dialog-backdrop'))
+    await waitFor(noOffer)
+
+    vi.setSystemTime(new Date(2026, 9, 10, 9, 0))
+    // The new day arrives as in the app: today.ts hears of it (here, the window comes back
+    // into focus) and App then starts it in the store. The store ticks no day after the
+    // one the screen shows (#211), so a tick on the 10th before today.ts knows of it would
+    // be refused, as it should be.
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    act(() => useCalendarStore.getState().startNewDay('2026-10-10'))
+    act(() => useCalendarStore.getState().toggleLog('a', '2026-10-10'))
+
+    expect(await theOffer()).toBeInTheDocument()
+  })
+
+  it('says so, and keeps it owed, when the phone says reminders are not there', async () => {
+    tickedOnAndroid()
+    enableReminder.mockResolvedValue({ outcome: 'unavailable' })
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.click(screen.getByText('Turn on'))
+
+    await waitFor(() => expect(showToast).toHaveBeenCalled())
+    expect(showToast.mock.calls[0][0]).toMatch(/could not set the reminder/i)
+    expect(useCalendarStore.getState().reminderOffered).toBe(false)
+  })
+
+  it('counts a refused schedule as answered', async () => {
+    tickedOnAndroid()
+    enableReminder.mockResolvedValue({ outcome: 'failed', reason: 'no' })
+    render(<DailyReminder canAsk />)
+    await theOffer()
+
+    await userEvent.click(screen.getByText('Turn on'))
+
+    await waitFor(() => expect(showToast).toHaveBeenCalled())
+    expect(useCalendarStore.getState().reminderOffered).toBe(true)
+  })
 })
 
 describe('when the activities go', () => {
   it('takes the reminder down with the last one', async () => {
     firstHabitOnAndroid()
     useCalendarStore.setState({ reminderOffered: true, reminderEnabled: true })
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
     await settle()
 
     act(() => useCalendarStore.setState({ activities: [] }))
@@ -245,7 +680,7 @@ describe('opening the app', () => {
     firstHabitOnAndroid()
     useCalendarStore.setState({ reminderEnabled: true, reminderOffered: true })
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await waitFor(() => expect(refreshReminder).toHaveBeenCalledWith(21, 0))
   })
@@ -254,7 +689,7 @@ describe('opening the app', () => {
     firstHabitOnAndroid()
     useCalendarStore.setState({ reminderOffered: true })
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await settle()
     expect(refreshReminder).not.toHaveBeenCalled()
@@ -268,7 +703,7 @@ describe('opening the app', () => {
     remindersAvailable.mockResolvedValue(true)
     useCalendarStore.setState({ activities: [], reminderEnabled: true, reminderOffered: true })
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await settle()
     expect(refreshReminder).not.toHaveBeenCalled()
@@ -278,7 +713,7 @@ describe('opening the app', () => {
   it('arms again when a habit comes back', async () => {
     remindersAvailable.mockResolvedValue(true)
     useCalendarStore.setState({ activities: [], reminderEnabled: true, reminderOffered: true })
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
     await settle()
 
     act(() => useCalendarStore.setState({ activities: [anActivity('a')] }))
@@ -289,9 +724,9 @@ describe('opening the app', () => {
   // Accepting the offer and getting nothing is worse than never being offered: the switch
   // would sit there claiming a reminder the phone never took.
   it('says so when the phone refuses the schedule', async () => {
-    firstHabitOnAndroid()
+    tickedOnAndroid()
     enableReminder.mockResolvedValue({ outcome: 'failed', reason: 'the phone said no' })
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
     await theOffer()
 
     await userEvent.click(screen.getByText('Turn on'))
@@ -308,7 +743,7 @@ describe('opening the app', () => {
     useCalendarStore.setState({ reminderEnabled: true, reminderOffered: true })
     refreshReminder.mockResolvedValue(false)
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await waitFor(() => expect(useCalendarStore.getState().reminderEnabled).toBe(false))
   })
@@ -321,7 +756,7 @@ describe('opening the app', () => {
     useCalendarStore.setState({ reminderEnabled: true, reminderOffered: true })
     refreshReminder.mockResolvedValue(false)
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await waitFor(() => expect(disableReminder).toHaveBeenCalled())
   })
@@ -334,7 +769,7 @@ describe('opening the app', () => {
     useCalendarStore.setState({ reminderEnabled: true, reminderOffered: true })
     refreshReminder.mockResolvedValue(null)
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await waitFor(() => expect(refreshReminder).toHaveBeenCalled())
     await settle()
@@ -346,10 +781,94 @@ describe('opening the app', () => {
     firstHabitOnAndroid()
     useCalendarStore.setState({ reminderEnabled: true, reminderOffered: true })
 
-    render(<DailyReminder />)
+    render(<DailyReminder canAsk />)
 
     await waitFor(() => expect(refreshReminder).toHaveBeenCalled())
     await settle()
     expect(disableReminder).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * Logging today moves the reminder to tomorrow, and taking the last tick off brings it back
+ * to today (#192). The component only says when; what the next ring is, is decided where
+ * the reminder is armed (reminderStartsAfter in lib/reminders.ts), from the logs as they are.
+ */
+describe('logging today', () => {
+  const today = () => {
+    const d = new Date()
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+
+  async function onWithAHabit(enabled = true) {
+    remindersAvailable.mockResolvedValue(true)
+    useCalendarStore.setState({
+      activities: [anActivity('a'), anActivity('b')],
+      reminderEnabled: enabled,
+      reminderHour: 21,
+      reminderMinute: 30,
+      reminderOffered: true,
+    })
+    render(<DailyReminder canAsk={false} />)
+    await settle()
+  }
+
+  const tick = async (activityId: string, date: string) => {
+    act(() => useCalendarStore.getState().toggleLog(activityId, date))
+    await settle()
+  }
+
+  it('arms the reminder again when today gets its first tick', async () => {
+    await onWithAHabit()
+    expect(refreshReminder).toHaveBeenCalledTimes(1)
+
+    await tick('a', today())
+
+    expect(refreshReminder).toHaveBeenCalledTimes(2)
+    expect(refreshReminder).toHaveBeenLastCalledWith(21, 30)
+  })
+
+  it('arms it again when the last tick of today is taken off', async () => {
+    await onWithAHabit()
+    await tick('a', today())
+    await tick('a', today())
+
+    expect(refreshReminder).toHaveBeenCalledTimes(3)
+  })
+
+  // The day was already logged, and still is: the reminder is already on tomorrow.
+  it('leaves it alone for a second tick today, and for taking one of two off', async () => {
+    await onWithAHabit()
+    await tick('a', today())
+    await tick('b', today())
+    await tick('b', today())
+
+    expect(refreshReminder).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves it alone for a tick on another day', async () => {
+    await onWithAHabit()
+    await tick('a', '2026-01-05')
+
+    expect(refreshReminder).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing while the reminder is off', async () => {
+    await onWithAHabit(false)
+    await tick('a', today())
+
+    expect(refreshReminder).not.toHaveBeenCalled()
+  })
+
+  // The same rule as at launch: a re-arm that finds the permission gone turns the switch off
+  // and takes down what is left on the phone.
+  it('turns the switch off when the re-arm finds it can no longer be armed', async () => {
+    await onWithAHabit()
+    refreshReminder.mockResolvedValue(false)
+
+    await tick('a', today())
+
+    expect(useCalendarStore.getState().reminderEnabled).toBe(false)
+    expect(disableReminder).toHaveBeenCalled()
   })
 })

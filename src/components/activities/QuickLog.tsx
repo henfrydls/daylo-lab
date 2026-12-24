@@ -1,11 +1,26 @@
 import { useState, useRef, useEffect, useCallback, useMemo, memo } from 'react'
 import { useCalendarStore } from '../../store'
-import { formatDisplayDate, parseDateString } from '../../lib/dates'
+import { formatDisplayDate, formatTodayTitle, parseDateString } from '../../lib/dates'
+import { useToday } from '../../lib/today'
+import { onScreen } from '../../lib/onScreen'
 import { ACTIVITY_COLORS, firstFreeColor } from '../../lib/colors'
 import { Button, Checkbox, ColorPicker, PlusIcon, XIcon } from '../ui'
-import { useFocusTrap, useAnimatedPresence } from '../../hooks'
+import { useFocusTrap, useAnimatedPresence, useIgnorePressesAtFirst } from '../../hooks'
 import { useShallow } from 'zustand/react/shallow'
 import { LONGEST_NAME } from '../../lib/limits'
+import { YesterdayLine } from './YesterdayLine'
+
+/**
+ * How long a press on the sheet is ignored once a day has opened it. Most desktop
+ * calendars open a day on a double click, and the sheet comes up right under the pointer:
+ * the second click landed on it and ticked an activity, opened the form to create one, or
+ * hit the veil and shut the sheet again (#215). Long enough for a second click, short
+ * enough that nobody has read the sheet before it ends.
+ */
+export const QUICK_LOG_ARMS_AFTER = 350
+
+/** The line a day after today says, and what the sheet is described by while it does. */
+const NOT_YET_ID = 'quicklog-not-yet'
 
 export const QuickLog = memo(function QuickLog() {
   // Use individual selectors to prevent over-subscription
@@ -15,8 +30,25 @@ export const QuickLog = memo(function QuickLog() {
   const logs = useCalendarStore(useShallow((state) => state.logs))
   const toggleLog = useCalendarStore((state) => state.toggleLog)
   const addActivity = useCalendarStore((state) => state.addActivity)
+  // The app's day, which is what "Today" in the title and in the first day's line mean.
+  const todayStr = useToday()
 
-  const [isCreating, setIsCreating] = useState(false)
+  /**
+   * Today's sheet with no activities opens on the form. The door on the first day leads
+   * here, and the only thing to do on this sheet is to name the first activity; the
+   * empty state's button in between was one more press for nothing. Only as it opens:
+   * Cancel goes back to the empty state and stays there. Any other day opens as it did.
+   */
+  const opensOnTheForm = (date: string | null) => activities.length === 0 && date === todayStr
+
+  const [isCreating, setIsCreating] = useState(() => opensOnTheForm(selectedDate))
+  /**
+   * Whether the first activity was born in this opening of today's sheet, which is all the
+   * line under the title remembers, and only for as long as the sheet is open. Nothing is
+   * saved. Never on another day's sheet: "Today is in" would not be true there. Gone for
+   * good, in this opening too, once today is unticked or the form opens again.
+   */
+  const [firstBornHere, setFirstBornHere] = useState(false)
   const [newName, setNewName] = useState('')
   // Only what the person picked. Until they pick, the form offers the first color free
   // at that moment, worked out as it is drawn, so it cannot go stale while it waits.
@@ -36,16 +68,40 @@ export const QuickLog = memo(function QuickLog() {
     setSelectedDate(null)
   }, [setSelectedDate])
 
-  useFocusTrap(modalRef, !!selectedDate, { onEscape: handleClose })
-
-  useEffect(() => {
-    if (isCreating && nameInputRef.current) {
-      nameInputRef.current.focus()
-    }
-  }, [isCreating])
+  // The door that opens today's sheet on the first day is gone once the first activity is
+  // made there, and the Today bar is in its place: that is where the focus goes back to.
+  // Closed with nothing made, the door is still there, but maybe not the one that was
+  // pressed: from Year it went into the hidden view on the way to Month, and the focus
+  // goes to the door on the month instead. Asked one after the other: one selector with
+  // both would take whichever comes first on the page, not the bar first.
+  useFocusTrap(modalRef, !!selectedDate, {
+    onEscape: handleClose,
+    fallbackFocus: () =>
+      onScreen('[data-testid="log-today-bar"]') ?? onScreen('[data-testid="first-day-door"]'),
+  })
 
   const isOpen = !!selectedDate
   const { shouldRender, isVisible } = useAnimatedPresence(isOpen, 250)
+
+  // The sheet and its veil, which is all inside this piece. Keys are left alone, so Escape
+  // and Android's back close it at once.
+  const armed = useIgnorePressesAtFirst(
+    isOpen,
+    '[data-testid="quicklog-modal"], [data-backdrop]',
+    QUICK_LOG_ARMS_AFTER
+  )
+
+  // When the sheet opens straight on the form, the field is not on the page yet as
+  // `isCreating` turns true: the sheet is put there a render later. So this waits for the
+  // sheet as well. And once more after the focus trap's own first focus, which goes to the
+  // first thing it finds (the cross) a moment after a sheet that was still on the page
+  // opens again.
+  useEffect(() => {
+    if (!isCreating || !shouldRender) return
+    nameInputRef.current?.focus()
+    const again = setTimeout(() => nameInputRef.current?.focus(), 0)
+    return () => clearTimeout(again)
+  }, [isCreating, shouldRender])
 
   // A half-made activity goes with the sheet. Closing it with the form open used to leave
   // the form open, holding what was typed and picked, and the next day opened straight
@@ -53,10 +109,15 @@ export const QuickLog = memo(function QuickLog() {
   // would fold the form up while the sheet is still sliding away, and waiting for the
   // sheet to finish leaving let a quick close and reopen bring the form back.
   const [wasOpen, setWasOpen] = useState(isOpen)
+  // Counts the openings, so what yesterday's line remembers lasts one of them. A quick close
+  // and reopen keeps the sheet mounted, and without this the line would remember the last.
+  const [opening, setOpening] = useState(0)
   if (isOpen !== wasOpen) {
     setWasOpen(isOpen)
     if (isOpen) {
-      setIsCreating(false)
+      setOpening((n) => n + 1)
+      setIsCreating(opensOnTheForm(selectedDate))
+      setFirstBornHere(false)
       setNewName('')
       setPickedColor(null)
     }
@@ -110,6 +171,13 @@ export const QuickLog = memo(function QuickLog() {
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [selectedDate])
   const day = selectedDate ?? dayShown
+  /**
+   * A day after the app's today (#211). Its boxes cannot be ticked: a tick there is a day
+   * logged before it happened, almost always by mistake. What an older version let somebody
+   * tick there stays as it was, shown and not editable. Compared as text: both are
+   * YYYY-MM-DD. Read from the app's day, so tomorrow's sheet opens up the moment it is today.
+   */
+  const notYet = day !== null && day > todayStr
 
   // Memoize day logs to prevent recalculation on every render
   const dayLogs = useMemo(() => {
@@ -135,14 +203,21 @@ export const QuickLog = memo(function QuickLog() {
 
   const handleToggleLog = useCallback(
     (activityId: string): void => {
-      if (!selectedDate) return
+      // A day that has not happened cannot be ticked, whatever reaches this.
+      if (!selectedDate || selectedDate > todayStr) return
       toggleLog(activityId, selectedDate)
       setBouncingId(activityId)
+      // While the first day's line is up, the one row there is the activity just born
+      // ticked, so any tick unticks it and "Today is in" stops being true. It goes, and
+      // ticking again does not bring it back: it has been said.
+      setFirstBornHere(false)
     },
-    [selectedDate, toggleLog]
+    [selectedDate, todayStr, toggleLog]
   )
 
   const handleStartCreating = useCallback((): void => {
+    // Once means once: Cancel must not bring the line back to be read out again.
+    setFirstBornHere(false)
     setIsCreating(true)
     setNewName('')
     setPickedColor(null)
@@ -156,6 +231,8 @@ export const QuickLog = memo(function QuickLog() {
   const handleCreateActivity = useCallback((): void => {
     if (!newName.trim() || !selectedDate) return
 
+    const isFirst = useCalendarStore.getState().activities.length === 0
+
     // The color only if somebody picked one; otherwise the store gives it the free one,
     // which is what the form has been showing.
     addActivity(newName.trim(), pickedColor ?? undefined)
@@ -164,13 +241,16 @@ export const QuickLog = memo(function QuickLog() {
     const updatedActivities = useCalendarStore.getState().activities
     const newActivity = updatedActivities[updatedActivities.length - 1]
 
-    if (newActivity) {
+    // Logged on the sheet's own day, whichever day that is: the person opened that day to
+    // say they did it. Except a day that has not happened: made, and nothing logged.
+    if (newActivity && selectedDate <= todayStr) {
       toggleLog(newActivity.id, selectedDate)
     }
+    if (isFirst && selectedDate === todayStr) setFirstBornHere(true)
 
     setIsCreating(false)
     setNewName('')
-  }, [newName, pickedColor, selectedDate, addActivity, toggleLog])
+  }, [newName, pickedColor, selectedDate, todayStr, addActivity, toggleLog])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>): void => {
@@ -204,12 +284,14 @@ export const QuickLog = memo(function QuickLog() {
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Activity name"
+          placeholder="e.g., Exercise, Read, Meditate"
           aria-label="New activity name"
           // See ActivityForm: the limit belongs where the name is made, not where a backup
           // of it comes home.
           maxLength={LONGEST_NAME}
-          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent min-h-[44px] sm:min-h-0"
+          // The browser's placeholder grey is half the text colour, 3.41:1 on white, and the
+          // examples are words to read now. gray-500 is 4.84:1.
+          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent min-h-[44px] sm:min-h-0"
           data-testid="quicklog-new-activity-input"
         />
       </div>
@@ -252,9 +334,11 @@ export const QuickLog = memo(function QuickLog() {
         return (
           <label
             key={activity.id}
-            className={`flex items-center gap-3 p-3 sm:p-3 rounded-lg cursor-pointer transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-emerald-500 min-h-[48px] ${
-              isCompleted ? 'bg-emerald-50' : 'hover:bg-gray-50'
-            }`}
+            // On a day that has not happened the row is drawn as it is, to be read, only
+            // without the hand and the hover that invite a press doing nothing.
+            className={`flex items-center gap-3 p-3 sm:p-3 rounded-lg transition-colors has-focus-visible:ring-2 has-focus-visible:ring-emerald-500 min-h-[48px] ${
+              notYet ? '' : 'cursor-pointer'
+            } ${isCompleted ? 'bg-emerald-50' : notYet ? '' : 'hover:bg-gray-50'}`}
             // The animation event comes from the checkbox and bubbles to here.
             onAnimationEnd={() => {
               if (bouncingId === activity.id) setBouncingId(null)
@@ -263,6 +347,7 @@ export const QuickLog = memo(function QuickLog() {
             <Checkbox
               checked={isCompleted}
               onChange={() => handleToggleLog(activity.id)}
+              disabled={notYet}
               className={bouncingId === activity.id ? 'checkbox-bounce' : ''}
               aria-label={`Mark ${activity.name} as ${isCompleted ? 'incomplete' : 'complete'}`}
               data-testid="quicklog-activity-checkbox"
@@ -314,26 +399,29 @@ export const QuickLog = memo(function QuickLog() {
         className={`absolute inset-0 bg-black/50 transition-opacity duration-250 ${showing ? 'opacity-100' : 'opacity-0'}`}
         onClick={() => setSelectedDate(null)}
         aria-hidden="true"
+        // Read by index.css, which dims the scrollbar's strip along with the page.
+        data-backdrop="dim"
+        data-shown={showing}
       />
       <div
         ref={modalRef}
-        className={`relative bg-white rounded-t-xl sm:rounded-xl shadow-xl max-w-md w-full mx-0 sm:mx-4 px-6 py-4 sm:p-6 max-h-[85dvh] overflow-y-auto transition-all duration-[250ms] ease-[cubic-bezier(0.32,0.72,0,1)] ${
+        className={`relative bg-white rounded-t-xl sm:rounded-xl shadow-xl max-w-md w-full mx-0 sm:mx-4 px-6 pt-4 pb-[calc(1rem+var(--inset-bottom))] sm:pt-6 sm:pb-[calc(1.5rem+var(--inset-bottom))] max-h-[85dvh] overflow-y-auto transition-all duration-[250ms] ease-[cubic-bezier(0.32,0.72,0,1)] ${
           showing
             ? 'translate-y-0 opacity-100 sm:scale-100'
             : 'translate-y-full opacity-0 sm:translate-y-0 sm:scale-95'
         }`}
         data-testid="quicklog-modal"
+        // Whether presses count yet. For the end-to-end tests, which press far sooner
+        // than a person can and have to wait for this.
+        data-armed={armed}
         role="dialog"
         aria-modal="true"
         aria-labelledby="quicklog-title"
+        aria-describedby={notYet ? NOT_YET_ID : undefined}
       >
-        {/* Drag handle - mobile only */}
-        <div className="flex justify-center pt-3 pb-1 sm:hidden" aria-hidden="true">
-          <div className="w-10 h-1 bg-gray-300 rounded-full" />
-        </div>
         <div className="flex items-center justify-between mb-4">
           <h2 id="quicklog-title" className="text-base sm:text-lg font-semibold text-gray-900">
-            {formatDisplayDate(date)}
+            {day === todayStr ? formatTodayTitle(date) : formatDisplayDate(date)}
           </h2>
           <button
             onClick={() => setSelectedDate(null)}
@@ -343,6 +431,35 @@ export const QuickLog = memo(function QuickLog() {
             <XIcon className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Only on yesterday's sheet, and only on a morning when yesterday is still open. */}
+        <YesterdayLine key={`${opening}-${day}`} day={day} />
+
+        {/* A day after today: one quiet line, in the same box as the lines above. */}
+        {notYet ? (
+          <p
+            id={NOT_YET_ID}
+            className="-mt-2 mb-4 text-sm text-gray-600"
+            data-testid="quicklog-not-yet"
+          >
+            This day hasn't happened yet.
+          </p>
+        ) : null}
+
+        {/* The first day's reward, said once: in the opening of today's sheet where the
+            first activity was born, until today is unticked or another activity is started.
+            Closing the sheet takes it for good. The same box as
+            yesterday's line, so the list does not move: -mt-2 brings it to the title, mb-4
+            parts it from the row. gray-600 on white is 7.56:1. */}
+        {firstBornHere ? (
+          <p
+            className="-mt-2 mb-4 text-sm text-gray-600 sm:text-balance"
+            aria-live="polite"
+            data-testid="first-day-line"
+          >
+            Today is in. Log it again tomorrow.
+          </p>
+        ) : null}
 
         <div
           key={isCreating ? 'creating' : 'list'}

@@ -1,6 +1,7 @@
 import { useMemo, memo } from 'react'
 import { formatDate } from '../../lib/dates'
 import { calculateHeatmapLevel, getHeatmapColor } from '../../lib/colors'
+import type { MonthCompletion } from '../../lib/monthCompletion'
 
 const MONTHS = [
   'January',
@@ -35,19 +36,26 @@ const MONTHS_SHORT = [
 interface MonthCardProps {
   year: number
   month: number
-  totalActivities: number
+  /** How many habits existed on the day being painted. See habitsThatExistedOn. */
+  habitsOn: (dateStr: string, completedThatDay: number) => number
   logsByDate: Map<string, number>
+  /**
+   * The month's figure, worked out once by the year for its row and its cards alike (see
+   * monthCompletion). Null for a month that has not begun.
+   */
+  figure: MonthCompletion | null
   onSelect: (month: number) => void
 }
 
 export const MonthCard = memo(function MonthCard({
   year,
   month,
-  totalActivities,
+  habitsOn,
   logsByDate,
+  figure,
   onSelect,
 }: MonthCardProps) {
-  const { cells, daysInMonth, daysCompleted, percentage } = useMemo(() => {
+  const cells = useMemo(() => {
     const firstDay = new Date(year, month, 1)
     const lastDay = new Date(year, month + 1, 0)
     const days = lastDay.getDate()
@@ -59,13 +67,8 @@ export const MonthCard = memo(function MonthCard({
       gridCells.push(null)
     }
 
-    let completed = 0
     for (let d = 1; d <= days; d++) {
-      const date = new Date(year, month, d)
-      gridCells.push(date)
-      const dateStr = formatDate(date)
-      const count = logsByDate.get(dateStr) || 0
-      if (count > 0) completed++
+      gridCells.push(new Date(year, month, d))
     }
 
     // Trailing empty cells
@@ -76,22 +79,24 @@ export const MonthCard = memo(function MonthCard({
       }
     }
 
-    const pct = days > 0 ? Math.round((completed / days) * 100) : 0
-
-    return { cells: gridCells, daysInMonth: days, daysCompleted: completed, percentage: pct }
-  }, [year, month, logsByDate])
+    return gridCells
+  }, [year, month])
 
   return (
     <button
       type="button"
       onClick={() => onSelect(month)}
-      className="flex flex-col p-3 rounded-xl bg-white border border-gray-200 hover:border-emerald-300 hover:shadow-sm transition-all active:scale-[0.98] min-h-[44px] text-left w-full"
-      aria-label={`${MONTHS[month]} ${year}: ${daysCompleted} of ${daysInMonth} days active, ${percentage}%. Tap to view month.`}
+      className="@container flex flex-col p-3 rounded-xl bg-white border border-gray-200 hover:border-emerald-300 hover:shadow-sm transition-all active:scale-[0.98] min-h-[44px] text-left w-full"
+      aria-label={
+        figure
+          ? `${MONTHS[month]} ${year}: ${figure.daysDone} of ${figure.daysCounted} days active, ${figure.percentage}%. Tap to view month.`
+          : `${MONTHS[month]} ${year}: not started yet. Tap to view month.`
+      }
       data-testid="month-card"
     >
       {/* Header: Month name + stats */}
       <div
-        className="flex items-center justify-between gap-1 mb-2 w-full"
+        className="flex @max-[3em]:flex-wrap items-center justify-between gap-x-1 mb-2 w-full"
         data-testid="month-card-header"
       >
         <span className="text-sm font-semibold text-gray-800" data-testid="month-card-name">
@@ -101,12 +106,24 @@ export const MonthCard = memo(function MonthCard({
             does not fit beside the month name, so it used to wrap into it. The count is
             dropped at that width rather than shrunk: the percentage is the part somebody
             reads at a glance, and the grid below already shows the days. Nothing is lost
-            to a screen reader, which gets the full figures from the card's aria-label. */}
+            to a screen reader, which gets the full figures from the card's aria-label.
+            With the phone's text at 200% even the percentage does not fit beside the name,
+            and the row wraps: the figure goes under the name, whole, rather than over the
+            edge of the card. Only in a card under 3 times its text size across, which no
+            phone has at normal size: wrapping at every size broke a full month's line at
+            360px in DejaVu Sans, the font CI draws with. */}
         <span className="text-xs text-gray-500 whitespace-nowrap" data-testid="month-card-stats">
-          <span className="hidden sm:inline">
-            {daysCompleted}/{daysInMonth} &middot;{' '}
-          </span>
-          {percentage}%
+          {/* A month that has not begun has no figure, the same dash as the year's row. */}
+          {figure ? (
+            <>
+              <span className="hidden sm:inline">
+                {figure.daysDone}/{figure.daysCounted} &middot;{' '}
+              </span>
+              {figure.percentage}%
+            </>
+          ) : (
+            '–'
+          )}
         </span>
       </div>
 
@@ -119,7 +136,7 @@ export const MonthCard = memo(function MonthCard({
 
           const dateStr = formatDate(date)
           const completedCount = logsByDate.get(dateStr) || 0
-          const level = calculateHeatmapLevel(completedCount, totalActivities)
+          const level = calculateHeatmapLevel(completedCount, habitsOn(dateStr, completedCount))
           const heatmapClass = getHeatmapColor(level)
 
           return (

@@ -1,5 +1,6 @@
 import type { Activity, ActivityLog } from '../types'
 import { LONGEST_NAME } from './limits'
+import { isTimestamp, isValidDateFormat } from './recordShape'
 
 export interface ExportData {
   activities: Activity[]
@@ -324,7 +325,7 @@ function validateActivity(obj: unknown, index: number): ValidationError[] {
       message: `Activity at index ${index} must have a valid createdAt timestamp.`,
       index,
     })
-  } else if (!isValidISODate(activity.createdAt)) {
+  } else if (!isTimestamp(activity.createdAt)) {
     errors.push({
       field: `${prefix}.createdAt`,
       message: `Activity at index ${index} has invalid createdAt format. Must be a valid ISO date string.`,
@@ -340,7 +341,7 @@ function validateActivity(obj: unknown, index: number): ValidationError[] {
         message: `Activity at index ${index} updatedAt must be a valid string if provided.`,
         index,
       })
-    } else if (!isValidISODate(activity.updatedAt)) {
+    } else if (!isTimestamp(activity.updatedAt)) {
       errors.push({
         field: `${prefix}.updatedAt`,
         message: `Activity at index ${index} has invalid updatedAt format. Must be a valid ISO date string.`,
@@ -439,7 +440,7 @@ function validateActivityLog(obj: unknown, index: number): ValidationError[] {
       message: `Log at index ${index} must have a valid createdAt timestamp.`,
       index,
     })
-  } else if (!isValidISODate(log.createdAt)) {
+  } else if (!isTimestamp(log.createdAt)) {
     errors.push({
       field: `${prefix}.createdAt`,
       message: `Log at index ${index} has invalid createdAt format. Must be a valid ISO date string.`,
@@ -496,32 +497,6 @@ function validateId(id: string, field: string, index?: number): ValidationError[
 function isValidHexColor(color: string): boolean {
   const hexColorPattern = /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/
   return hexColorPattern.test(color)
-}
-
-/**
- * Validate date format (YYYY-MM-DD)
- */
-function isValidDateFormat(date: string): boolean {
-  const datePattern = /^\d{4}-\d{2}-\d{2}$/
-  if (!datePattern.test(date)) {
-    return false
-  }
-
-  // Additional validation: check if it's a real date
-  const [year, month, day] = date.split('-').map(Number)
-  const dateObj = new Date(year, month - 1, day)
-
-  return (
-    dateObj.getFullYear() === year && dateObj.getMonth() === month - 1 && dateObj.getDate() === day
-  )
-}
-
-/**
- * Validate ISO date string format
- */
-function isValidISODate(dateString: string): boolean {
-  const date = new Date(dateString)
-  return !isNaN(date.getTime())
 }
 
 /**

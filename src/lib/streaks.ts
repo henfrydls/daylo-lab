@@ -40,6 +40,49 @@ export function currentStreak(done: ReadonlySet<string>, today: Date): number {
 }
 
 /**
+ * Whether yesterday can still be saved, and if so the run it would make.
+ *
+ * Yesterday is open when it is empty and a run of three or more was going into it: the run
+ * that ended **the day before yesterday**. Logging it then joins that run to today, and the
+ * number returned is the one the header will show once it is logged, today counted if today
+ * is already in. It is worked out with `currentStreak` over the same days plus yesterday, so
+ * it is not an estimate, which is what lets the screen say it in the future tense.
+ *
+ * `null` is every other morning, and on those Daylo says nothing at all: a line that only
+ * ever appeared the day after a miss would be, by existing, the mark of the miss.
+ *
+ * Two halves, and each one is load-bearing:
+ * - Asked the ordinary way, the streak is already 0 here, because an empty yesterday is
+ *   exactly what ends it. A rule reading `currentStreak(done, today)` would never once fire.
+ * - The `has` on the day before yesterday. `currentStreak` forgives a day, so asked about
+ *   that day without checking it is there, it walks one further back and answers about a
+ *   run that ended earlier, and logging yesterday would join nothing to anything.
+ *
+ * Three, and not one or two: rescuing a run of one or two is not worth a word on screen.
+ */
+export function yesterdayStillOpen(done: ReadonlySet<string>, today: Date): number | null {
+  const yesterday = formatDate(subDays(today, 1))
+  const before = subDays(today, 2)
+  if (done.has(yesterday)) return null
+  if (!done.has(formatDate(before))) return null
+  if (currentStreak(done, before) < 3) return null
+
+  return currentStreak(new Set([...done, yesterday]), today)
+}
+
+/**
+ * The second day, and only that one: one day has ever been logged, it was yesterday, and
+ * today is still open.
+ *
+ * Read from the logs, so nothing is saved to know it and it ends by itself: logging today
+ * makes two days, and a day later yesterday is no longer the one there was. A backup
+ * comes home with more than one day in it, so somebody who imported never sees it.
+ */
+export function isSecondDay(done: ReadonlySet<string>, today: Date): boolean {
+  return done.size === 1 && done.has(formatDate(subDays(today, 1)))
+}
+
+/**
  * The best run there has ever been, up to today.
  *
  * Days still to come are not part of it: an imported file can carry dates in the future,
@@ -59,4 +102,52 @@ export function longestStreak(done: ReadonlySet<string>, today: Date): number {
   }
 
   return best
+}
+
+/**
+ * The shortest run Daylo says out loud: two days in a row.
+ *
+ * One day is not a run yet. Below this, the pill in the header is not there and the
+ * activity lines (the phone's strip, the desktop's rows) give the days alone, so a person
+ * who logged once is not told a run is going when there is only a day. The product owner's
+ * call on 1 December, for the pill and the lines alike; every place that says a run asks
+ * this, so they cannot disagree about a single day.
+ */
+export const A_RUN_FROM = 2
+
+/** Whether a run of so many days is one to say: two days in a row or more. */
+export function isARun(days: number): boolean {
+  return days >= A_RUN_FROM
+}
+
+/**
+ * Whether the run going now is the best there has ever been.
+ *
+ * What the streak sheet's second tile is called: "Your best ever" when it is, "Longest"
+ * when it is not. Beside a run of the same length, "Longest" reads as a second fact when it
+ * is the same one. Never with no run, because nothing equalling nothing is not a record.
+ */
+export function isBestEver(current: number, best: number): boolean {
+  return current > 0 && current === best
+}
+
+export interface RecentDay {
+  /** yyyy-MM-dd */
+  date: string
+  /** Whether anything was logged that day. */
+  done: boolean
+  isToday: boolean
+}
+
+/**
+ * The last `count` days ending today, oldest first, so today is always the last one.
+ *
+ * Read with the same set the streak is read from, so a day the sheet shows as done is a day
+ * the streak counts.
+ */
+export function lastDays(done: ReadonlySet<string>, today: Date, count: number): RecentDay[] {
+  return Array.from({ length: count }, (_, i) => {
+    const date = formatDate(subDays(today, count - 1 - i))
+    return { date, done: done.has(date), isToday: i === count - 1 }
+  })
 }

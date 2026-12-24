@@ -4,6 +4,13 @@ import userEvent from '@testing-library/user-event'
 import App from './App'
 import { useCalendarStore, STORAGE_KEY } from './store'
 import { formatDate } from './lib/dates'
+import { QUICK_LOG_ARMS_AFTER } from './components/activities/QuickLog'
+
+/** Past the moment the day's sheet ignores presses once it opens (#215). */
+const sheetArrived = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, QUICK_LOG_ARMS_AFTER + 50))
+  })
 
 /**
  * A new day, with the app left open.
@@ -101,11 +108,16 @@ async function theNextMorningComes(year: number, month: number, day: number) {
 /** A cell of the month on screen. The one beside it, hidden from everybody, is not found. */
 const cell = (date: string) => screen.getByRole('button', { name: new RegExp(`^${date},`) })
 
-/** Whether the cell carries the filled circle that says "this is today". */
-const isTodayIn = (date: string) =>
-  within(cell(date))
-    .getByText(String(Number(date.slice(8))))
-    .className.includes('bg-emerald-500')
+/**
+ * Whether the cell carries the mark that says "this is today": filled once something is
+ * logged, a dashed ring while the day is still empty (1.6, see `tone` in MonthView). The
+ * ring is also what an empty yesterday wears after a run of three, which none of these
+ * tests builds, so here it can only be today.
+ */
+const isTodayIn = (date: string) => {
+  const { className } = within(cell(date)).getByText(String(Number(date.slice(8))))
+  return className.includes('bg-emerald-700') || className.includes('border-dashed')
+}
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -120,6 +132,9 @@ beforeEach(() => {
   checkForUpdate.mockReset().mockResolvedValue({ kind: 'none' })
   localStorage.clear()
   useCalendarStore.setState({
+    // This version has run here before: the pill that says what changed (#194) is
+    // App.whatsNew.test.tsx's.
+    lastVersionRan: __APP_VERSION__,
     _hasHydrated: true,
     activities: [READ],
     logs: [done('2026-11-13')],
@@ -134,8 +149,6 @@ beforeEach(() => {
     _offerThisSession: null,
     checkinEnabled: false,
     checkinId: null,
-    checkinNoticeSeen: true,
-    _checkinNoticeShown: false,
     _checkinStart: 'decided',
   })
   itIsTheEveningOf(2026, 10, 13)
@@ -162,6 +175,28 @@ describe('the morning after, with the app left open', () => {
     )
     expect(isTodayIn('2026-11-14')).toBe(true)
     expect(isTodayIn('2026-11-13')).toBe(false)
+  })
+
+  // The run in the header lives in App, outside the key that builds the views again, so
+  // nothing rebuilds it overnight: it has to be read against the day on screen. Read off
+  // the clock with only the logs to watch, it went on saying "today included" the next
+  // morning, about a day that had stopped being today.
+  // Two days, because the header says nothing about a single one.
+  it('stops counting yesterday as today in the run in the header', async () => {
+    useCalendarStore.setState({ logs: [done('2026-11-12'), done('2026-11-13')] })
+    render(<App />)
+    await act(async () => {})
+    expect(screen.getAllByTestId('streak-chip')).toHaveLength(2)
+    for (const chip of screen.getAllByTestId('streak-chip')) {
+      expect(chip).toHaveAccessibleName('2 days in a row, today included. Show your streak')
+    }
+
+    await theNextMorningComes(2026, 10, 14)
+
+    expect(screen.getAllByTestId('streak-chip')).toHaveLength(2)
+    for (const chip of screen.getAllByTestId('streak-chip')) {
+      expect(chip).toHaveAccessibleName('2 days in a row, today not logged yet. Show your streak')
+    }
   })
 
   it('closes the sheet of yesterday that was left open', async () => {
@@ -241,6 +276,7 @@ describe('while the new day is waiting', () => {
     useCalendarStore.setState({ selectedDate: '2026-11-13' })
     render(<App />)
     await act(async () => {})
+    await sheetArrived()
     // Halfway through naming a new habit in the sheet of the 13th: words not yet saved.
     await userEvent.click(screen.getByTestId('quicklog-new-activity-button'))
     await userEvent.type(screen.getByTestId('quicklog-new-activity-input'), 'Walk')
@@ -341,7 +377,7 @@ describe('what the new day leaves alone', () => {
   it("sends the new day's check-in once, and does not start the check-in again", async () => {
     inTheApp.yes = true
     checkinFields.mockResolvedValue({ version: '1.5.3', os: 'linux', source: 'deb' })
-    useCalendarStore.setState({ _checkinStart: 'new', checkinNoticeSeen: false })
+    useCalendarStore.setState({ _checkinStart: 'new' })
     const daysSent: string[] = []
     sendCheckinIfDue.mockImplementation(async () => {
       daysSent.push(formatDate(new Date()))
@@ -487,6 +523,7 @@ describe('what the new day leaves alone', () => {
       useCalendarStore.setState({ selectedDate: '2026-11-13' })
       render(<App />)
       await act(async () => {})
+      await sheetArrived()
       await userEvent.click(screen.getByTestId('quicklog-new-activity-button'))
       await userEvent.type(screen.getByTestId('quicklog-new-activity-input'), 'Walk')
       await act(async () => show('hidden'))
@@ -617,29 +654,6 @@ describe('what the new day leaves alone', () => {
     expect(useCalendarStore.getState().firstOpenedAt).toBe('2026-11-13')
   })
 
-  it('leaves the line about the check-in where it was', async () => {
-    inTheApp.yes = true
-    checkinFields.mockResolvedValue({ version: '1.5.3', os: 'linux', source: 'deb' })
-    useCalendarStore.setState({ _checkinStart: 'update', checkinNoticeSeen: false })
-    render(<App />)
-    await act(async () => {})
-    await screen.findByTestId('checkin-notice')
-
-    await theNextMorningComes(2026, 10, 14)
-
-    expect(screen.getByTestId('checkin-notice')).toBeInTheDocument()
-  })
-
-  it('does not bring back a line about the check-in that was closed', async () => {
-    useCalendarStore.setState({ checkinNoticeSeen: true, _checkinNoticeShown: false })
-    render(<App />)
-    await act(async () => {})
-
-    await theNextMorningComes(2026, 10, 14)
-
-    expect(screen.queryByTestId('checkin-notice')).not.toBeInTheDocument()
-  })
-
   it('does not read the store from disk again, nor lose a tick still being written', async () => {
     const rehydrate = vi.spyOn(useCalendarStore.persist, 'rehydrate')
     render(<App />)
@@ -677,6 +691,98 @@ describe('what the new day leaves alone', () => {
     await theNextMorningComes(2026, 10, 14)
 
     expect(screen.getByTestId('settings')).toBeInTheDocument()
+  })
+})
+
+/**
+ * R-09b, and Henfry's worry about it: a row in the Today bar that moves the screen down
+ * and never goes away. It goes by itself in both of the ways it can: once yesterday is
+ * logged, in the same session, and once the next day comes in with the app left open. On
+ * a morning with nothing to rescue it is never there.
+ *
+ * The run is the 9th, 10th and 11th of November; the 12th, a Thursday, is empty.
+ */
+describe('a yesterday that is still open', () => {
+  const row = () => screen.queryByTestId('log-yesterday-row')
+  const theRun = [done('2026-11-09'), done('2026-11-10'), done('2026-11-11')]
+  const ringIsOn = (date: string) =>
+    within(cell(date))
+      .getByText(String(Number(date.slice(8))))
+      .className.includes('border-gray-500')
+
+  it('goes when yesterday is logged, through the row and its sheet, with nothing reloaded', async () => {
+    const user = userEvent.setup()
+    useCalendarStore.setState({ logs: theRun })
+    vi.setSystemTime(new Date(2026, 10, 13, 9, 0))
+    render(<App />)
+    await act(async () => {})
+    expect(row()).toHaveTextContent('Log it to make 4 days in a row')
+    expect(ringIsOn('2026-11-12')).toBe(true)
+
+    await user.click(row()!)
+    const sheet = screen.getByTestId('quicklog-modal')
+    await sheetArrived()
+    expect(within(sheet).getByTestId('yesterday-line')).toHaveTextContent(
+      'Yesterday is still open. Log any activity to make 4 days in a row.'
+    )
+    await user.click(within(sheet).getByTestId('quicklog-activity-checkbox'))
+    expect(within(sheet).getByTestId('yesterday-line')).toHaveTextContent('4 days in a row')
+    await user.click(within(sheet).getByTestId('quicklog-done-button'))
+    await waitForElementToBeRemoved(() => screen.queryByTestId('quicklog-modal'))
+
+    expect(row()).not.toBeInTheDocument()
+    expect(ringIsOn('2026-11-12')).toBe(false)
+    expect(screen.queryByText(/still open/)).not.toBeInTheDocument()
+    // What the row promised is what the header says.
+    for (const chip of screen.getAllByTestId('streak-chip')) {
+      expect(chip).toHaveAccessibleName(/^4 days in a row/)
+    }
+  })
+
+  it('goes when the next day comes in with the app left open', async () => {
+    useCalendarStore.setState({ logs: theRun })
+    vi.setSystemTime(new Date(2026, 10, 13, 21, 0))
+    render(<App />)
+    await act(async () => {})
+    expect(row()).toBeInTheDocument()
+
+    await theNextMorningComes(2026, 10, 14)
+
+    expect(isTodayIn('2026-11-14')).toBe(true)
+    expect(row()).not.toBeInTheDocument()
+    expect(ringIsOn('2026-11-12')).toBe(false)
+    expect(screen.getByLabelText(/^2026-11-12,/)).toHaveAccessibleName(
+      '2026-11-12, 0 activities completed'
+    )
+  })
+
+  // The other half of the same clock: it comes in with the new day too. Thursday evening
+  // yesterday was logged and there is nothing to say; Friday morning the Thursday is empty.
+  it('comes when the new day leaves yesterday open', async () => {
+    useCalendarStore.setState({ logs: theRun })
+    vi.setSystemTime(new Date(2026, 10, 12, 21, 0))
+    render(<App />)
+    await act(async () => {})
+    expect(row()).not.toBeInTheDocument()
+
+    await theNextMorningComes(2026, 10, 13)
+
+    expect(row()).toHaveTextContent('Log it to make 4 days in a row')
+  })
+
+  it.each([
+    ['a run of two', [done('2026-11-10'), done('2026-11-11')]],
+    ['two empty days', [done('2026-11-08'), done('2026-11-09'), done('2026-11-10')]],
+  ])('is never there after %s', async (_, logs) => {
+    useCalendarStore.setState({ logs })
+    vi.setSystemTime(new Date(2026, 10, 13, 9, 0))
+    render(<App />)
+    await act(async () => {})
+
+    expect(screen.getByTestId('log-today-bar')).toBeInTheDocument()
+    expect(row()).not.toBeInTheDocument()
+    expect(screen.queryByText(/still open/)).not.toBeInTheDocument()
+    expect(ringIsOn('2026-11-12')).toBe(false)
   })
 })
 

@@ -128,6 +128,31 @@ describe('DropdownMenu', () => {
       await user.keyboard('{Tab}')
       await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
     })
+
+    it('should stay open on Ctrl+Tab, which changes the browser tab and not the menu', async () => {
+      const user = userEvent.setup()
+      render(<DropdownMenu trigger={<span>Open Menu</span>} items={createItems()} />)
+      await user.click(screen.getByText('Open Menu'))
+
+      fireEvent.keyDown(document, { key: 'Tab', code: 'Tab', ctrlKey: true })
+
+      expect(screen.getByRole('button', { name: 'Open Menu' })).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      )
+    })
+
+    // WebKitGTK, the Linux app's engine, names Shift+Tab "Unidentified" (code "Tab").
+    it('should close menu on the Shift+Tab WebKitGTK sends', async () => {
+      const user = userEvent.setup()
+      render(<DropdownMenu trigger={<span>Open Menu</span>} items={createItems()} />)
+      await user.click(screen.getByText('Open Menu'))
+      expect(screen.getByRole('menu')).toBeInTheDocument()
+
+      fireEvent.keyDown(document, { key: 'Unidentified', code: 'Tab', shiftKey: true })
+
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    })
   })
 
   describe('Item Interaction', () => {
@@ -612,6 +637,63 @@ describe('DropdownMenu', () => {
       expect(screen.getByText('Edit').closest('button')).not.toHaveClass('bg-gray-100')
       expect(screen.getByText('Delete').closest('button')).not.toHaveClass('bg-gray-100')
       expect(screen.getByText('Share').closest('button')).not.toHaveClass('bg-gray-100')
+    })
+  })
+
+  // So something beside the menu can wait for it: nothing should come up over a menu
+  // somebody is in the middle of using.
+  describe('Telling whoever asked', () => {
+    it('says when it opens and when it closes', async () => {
+      const onOpenChange = vi.fn()
+      render(
+        <DropdownMenu
+          trigger={<span>Open Menu</span>}
+          items={createItems()}
+          onOpenChange={onOpenChange}
+        />
+      )
+      onOpenChange.mockClear()
+
+      await userEvent.click(screen.getByText('Open Menu'))
+      expect(onOpenChange).toHaveBeenLastCalledWith(true)
+
+      await userEvent.click(screen.getByText('Edit'))
+      expect(onOpenChange).toHaveBeenLastCalledWith(false)
+    })
+
+    // The header's corner turns from the menu into the gear when reminders turn out not to
+    // exist. An open menu taken away that way must still say it is closed.
+    it('says it closed when it is taken away open', async () => {
+      const onOpenChange = vi.fn()
+      const { unmount } = render(
+        <DropdownMenu
+          trigger={<span>Open Menu</span>}
+          items={createItems()}
+          onOpenChange={onOpenChange}
+        />
+      )
+      await userEvent.click(screen.getByText('Open Menu'))
+      expect(onOpenChange).toHaveBeenLastCalledWith(true)
+
+      unmount()
+
+      expect(onOpenChange).toHaveBeenLastCalledWith(false)
+    })
+
+    it('says nothing when it is taken away closed', () => {
+      const onOpenChange = vi.fn()
+      const { unmount } = render(
+        <DropdownMenu
+          trigger={<span>Open Menu</span>}
+          items={createItems()}
+          onOpenChange={onOpenChange}
+        />
+      )
+      onOpenChange.mockClear()
+
+      unmount()
+
+      expect(onOpenChange).not.toHaveBeenCalled()
     })
   })
 })

@@ -11,7 +11,7 @@ cannot publish a version nobody has held.
 
 ## Where it came from
 
-Built from `henfrydls/daylo` at commit `8fa2639`. Nothing here is written by hand except
+Built from `henfrydls/daylo` at commit `4c2a750`. Nothing here is written by hand except
 the differences below, and this tree is not edited in place: every round it is thrown away
 and built again from that commit, with those differences applied on top.
 
@@ -74,20 +74,23 @@ already did.
 
 # The round
 
-This lab version is called 1.5.6, but it is not Daylo's 1.5.6. The lab only has to go
-upwards. This round is Daylo's 1.5.5 branch (#259): the Google Play bundle gets an
-application id of its own, because com.daylo.app is taken on Play. In the lab, that id is
-com.dlslabs.daylo.lab and the APK stays com.daylo.lab.
+This lab version is called 1.6.5, but it is not Daylo's 1.6.5. It is built from Daylo's
+branch product/prerelease-first: every tag now publishes a prerelease, and
+.github/workflows/promote.yml is what hands it to everybody.
 
 What to check, by the product session and growth:
 
-1. The release run is green, including the final check: the APK carries the identifier in
-   tauri.conf.json, the bundle carries dayloPlayApplicationId from gradle.properties, and
-   the two differ.
-2. Two mutation tags, each of which has to fail at that check:
-   - the bundle built without the id line in build.gradle.kts, so it comes out with the
-     APK's id;
-   - the Play id set for every build, so the APK comes out with the Play id.
+1. The tag publishes a prerelease, and the release run is green, including its last step:
+   /releases/latest and the latest.json installed copies read still give back 1.5.6, and
+   v1.6.5's own latest.json gives back 1.6.5.
+2. An installed 1.5.6 is offered nothing while it is a prerelease.
+3. promote.yml refuses a prerelease missing a copy the landing page links to.
+4. The plan B in docs/RELEASING.md: Windows taken out of latest.json and SHA256SUMS made
+   again, promoted without Windows, then Windows put back.
+5. promote.yml promotes it: /releases/latest gives back 1.6.5, every stable copy leads to
+   v1.6.5, and the installed 1.5.6 is offered 1.6.5 and takes it.
+6. promote.yml refuses a release that is already promoted, and the last step of the
+   release run stays green after promotion.
 
 Henfry has nothing to do in this round.
 

@@ -1,10 +1,11 @@
 import { useState, useCallback, useRef } from 'react'
 import { Modal, Button, ConfirmDialog } from '../ui'
 import { useCalendarStore } from '../../store'
-import { parseImportFileWithValidation, mergeData } from '../../lib/dataExport'
+import { parseImportFileWithValidation } from '../../lib/dataExport'
 import type { Activity, ActivityLog } from '../../types'
 import type { ValidationError } from '../../lib/dataExport'
 import { count } from '../../lib/plural'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 
 interface ImportModalProps {
   isOpen: boolean
@@ -27,20 +28,42 @@ export function ImportModal({ isOpen, onClose }: ImportModalProps) {
   const [showConfirm, setShowConfirm] = useState(false)
   const [isImporting, setIsImporting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // A phone has nothing to drop a file from and no mouse to click with, so the zone speaks
+  // in the one verb that fits a finger. Asked of the pointer and not the width: a narrow
+  // window on a computer can still have a file dropped on it.
+  const touchOnly = useMediaQuery('(hover: none) and (pointer: coarse)')
 
   const { activities, logs } = useCalendarStore()
 
-  const resetState = useCallback(() => {
+  const clearState = () => {
     setParsedData(null)
     setError(null)
     setValidationErrors([])
     setImportMode('merge')
     setShowConfirm(false)
     setIsImporting(false)
+  }
+
+  const resetState = useCallback(() => {
+    clearState()
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
     }
   }, [])
+
+  // Closed from outside, by the prop, and not through Cancel: a tap on the daily reminder
+  // does that to open today's sheet (#277). Stays mounted, as App keeps it so the leaving
+  // frames happen, so the close has to be as complete as Cancel's. Without this the
+  // "Replace All Data?" confirmation, which follows its own flag and not the prop, stayed
+  // open behind today's sheet, and the file and the replace choice were still there the
+  // next time Import opened. Done during the render, so no frame shows the old state. The
+  // file input needs nothing: Modal takes its content out of the page once it has left, so
+  // the next open draws a new, empty one.
+  const [wasOpen, setWasOpen] = useState(isOpen)
+  if (wasOpen !== isOpen) {
+    setWasOpen(isOpen)
+    if (!isOpen) clearState()
+  }
 
   const handleClose = () => {
     resetState()
@@ -142,23 +165,11 @@ export function ImportModal({ isOpen, onClose }: ImportModalProps) {
       const store = useCalendarStore.getState()
 
       if (importMode === 'replace') {
-        // Replace all data
-        useCalendarStore.setState({
-          activities: parsedData.activities,
-          logs: parsedData.logs,
-        })
+        // Replace all data. Through the store, which keeps the first day of what goes.
+        store.replaceRecords(parsedData.activities, parsedData.logs)
       } else {
-        // Merge with existing data
-        const merged = mergeData(
-          store.activities,
-          store.logs,
-          parsedData.activities,
-          parsedData.logs
-        )
-        useCalendarStore.setState({
-          activities: merged.activities,
-          logs: merged.logs,
-        })
+        // Merge with existing data, through the store like replacing.
+        store.mergeRecords(parsedData.activities, parsedData.logs)
       }
 
       handleClose()
@@ -183,6 +194,7 @@ export function ImportModal({ isOpen, onClose }: ImportModalProps) {
         isOpen={isOpen}
         onClose={handleClose}
         title="Import Data"
+        takeFocus
         footer={
           <div className="flex gap-3">
             <Button variant="secondary" onClick={handleClose} className="flex-1">
@@ -290,7 +302,9 @@ export function ImportModal({ isOpen, onClose }: ImportModalProps) {
                   </svg>
                 </div>
                 <p className="text-sm font-medium text-gray-900">File validated</p>
-                <p className="text-sm text-gray-500">Click to select a different file</p>
+                {/* The same words with a mouse or a finger: "Click to select" asked for a
+                    mouse, and choosing is what both do. */}
+                <p className="text-sm text-gray-500">Choose a different file</p>
               </div>
             ) : (
               <div className="space-y-2">
@@ -309,8 +323,14 @@ export function ImportModal({ isOpen, onClose }: ImportModalProps) {
                     />
                   </svg>
                 </div>
-                <p className="text-sm font-medium text-gray-900">Drop your backup file here</p>
-                <p className="text-sm text-gray-500">or click to browse</p>
+                {touchOnly ? (
+                  <p className="text-sm font-medium text-gray-900">Choose your backup file</p>
+                ) : (
+                  <>
+                    <p className="text-sm font-medium text-gray-900">Drop your backup file here</p>
+                    <p className="text-sm text-gray-500">or click to browse</p>
+                  </>
+                )}
                 <p className="text-xs text-gray-400 mt-1">Supports JSON files only</p>
               </div>
             )}
@@ -388,7 +408,7 @@ export function ImportModal({ isOpen, onClose }: ImportModalProps) {
                   value="merge"
                   checked={importMode === 'merge'}
                   onChange={() => setImportMode('merge')}
-                  className="mt-0.5 h-4 w-4 text-emerald-500 border-gray-300 focus:ring-emerald-500"
+                  className="app-radio mt-0.5"
                 />
                 <div className="flex-1">
                   <span className="font-medium text-gray-900">Merge with existing</span>
@@ -405,7 +425,7 @@ export function ImportModal({ isOpen, onClose }: ImportModalProps) {
                   value="replace"
                   checked={importMode === 'replace'}
                   onChange={() => setImportMode('replace')}
-                  className="mt-0.5 h-4 w-4 text-emerald-500 border-gray-300 focus:ring-emerald-500"
+                  className="app-radio mt-0.5"
                 />
                 <div className="flex-1">
                   <div className="flex items-center gap-2">

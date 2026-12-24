@@ -1,1 +1,1 @@
-Daylo Lab 1.5.6: the Google Play build has a name of its own, and the APK keeps its name and its updates.
+Daylo Lab 1.6.5: published as a prerelease first, and handed to everybody only when promoted.

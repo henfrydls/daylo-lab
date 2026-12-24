@@ -20,7 +20,9 @@ import { StatsPanel } from '../stats'
  * would draw the new day beside a calendar still on the old one.
  *
  * The night chosen is the last of October, so the new day is also a new month: the year's
- * progress, the month that counts as begun, today's cell and the run all move with it.
+ * progress, the month that counts as begun and today's cell all move with it. The run
+ * moved to the header in 1.6 and is not drawn by any of these; App reads it against the
+ * day on screen.
  */
 
 const T = '2026-10-01T00:00:00.000Z'
@@ -62,14 +64,7 @@ const PARTS: [string, () => ReactElement][] = [
   ],
   [
     'YearProgressBar',
-    () => (
-      <YearProgressBar
-        year={2026}
-        logsByDate={LOGS_BY_DATE}
-        totalActivities={1}
-        currentStreak={2}
-      />
-    ),
+    () => <YearProgressBar year={2026} logsByDate={LOGS_BY_DATE} totalActivities={1} />,
   ],
   [
     'YearHeatmap',
@@ -77,7 +72,7 @@ const PARTS: [string, () => ReactElement][] = [
       <YearHeatmap
         year={2026}
         dayData={DAY_DATA}
-        totalActivities={1}
+        habitsOn={() => 1}
         selectedDate={null}
         onSelectDate={nothing}
       />

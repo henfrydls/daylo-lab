@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './test'
+import { daySheetTakesPresses } from './day-sheet-takes-presses'
 
 /**
  * Settings, by whichever way in this platform has.
@@ -75,7 +76,10 @@ test.describe('Activity Tracker App', () => {
   })
 
   test('should show empty state message when no activities exist', async ({ page }) => {
-    await expect(page.getByText('No activities yet. Create one to start tracking!')).toBeVisible()
+    await expect(page.getByText('No activities yet.', { exact: true })).toBeVisible()
+    await expect(page.locator('[data-testid="first-day-door"]:visible')).toHaveText(
+      /Add your first activity/
+    )
   })
 
   // ── Activity CRUD ─────────────────────────────────────────
@@ -175,6 +179,7 @@ test.describe('Activity Tracker App', () => {
     await openYearView(page)
     const dayCell = page.getByTestId('day-cell').first()
     await dayCell.click()
+    await daySheetTakesPresses(page)
 
     const quickLog = page.getByTestId('quicklog-modal')
     await expect(quickLog).toBeVisible()
@@ -186,6 +191,7 @@ test.describe('Activity Tracker App', () => {
     await openYearView(page)
     const dayCell = page.getByTestId('day-cell').first()
     await dayCell.click()
+    await daySheetTakesPresses(page)
 
     const quickLog = page.getByTestId('quicklog-modal')
     await expect(quickLog).toBeVisible()
@@ -206,6 +212,7 @@ test.describe('Activity Tracker App', () => {
     await openYearView(page)
     const dayCell = page.getByTestId('day-cell').first()
     await dayCell.click()
+    await daySheetTakesPresses(page)
 
     await expect(page.getByTestId('quicklog-modal')).toBeVisible()
 
@@ -220,6 +227,7 @@ test.describe('Activity Tracker App', () => {
     await openYearView(page)
     const dayCell = page.getByTestId('day-cell').first()
     await dayCell.click()
+    await daySheetTakesPresses(page)
 
     const quickLog = page.getByTestId('quicklog-modal')
     await expect(quickLog).toBeVisible()
@@ -246,6 +254,7 @@ test.describe('Activity Tracker App', () => {
     await openYearView(page)
     const dayCell = page.getByTestId('day-cell').first()
     await dayCell.click()
+    await daySheetTakesPresses(page)
 
     const activityCheckbox = page.getByTestId('quicklog-activity-checkbox').first()
     await activityCheckbox.click()
@@ -301,23 +310,29 @@ test.describe('Activity Tracker App', () => {
     expect(nextMonth).not.toBe(prevMonth)
   })
 
+  // There is no Today button in Month: away from the month of today, the Today bar stays
+  // where it is, quiet, and brings that month back without opening the day.
   test('should navigate to today from month view', async ({ page }) => {
+    await createActivity(page, 'Test')
     const monthButton = page.getByRole('button', { name: 'Month', exact: true })
     await monthButton.click()
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toHaveCount(0)
 
     // Navigate away
     const prevButton = page.getByLabel('Previous month')
     await prevButton.click()
     await prevButton.click()
+    await expect(page.getByTestId('log-today-bar')).toHaveCount(0)
 
-    // Click Today
-    const todayButton = page.getByLabel('Go to current month')
-    await todayButton.click()
+    await page.getByTestId('back-to-today-bar').click()
 
     // Heading should contain current month
     const heading = page.getByTestId('month-title-button')
     const monthName = new Date().toLocaleString('en-US', { month: 'long' })
     await expect(heading).toContainText(monthName)
+    await expect(page.getByTestId('back-to-today-bar')).toHaveCount(0)
+    await expect(page.getByTestId('log-today-bar')).toBeFocused()
+    await expect(page.getByTestId('quicklog-modal')).toHaveCount(0)
   })
 
   test('should open QuickLog from month view day click', async ({ page }) => {
@@ -336,6 +351,8 @@ test.describe('Activity Tracker App', () => {
   // ── Year View Navigation ──────────────────────────────────
 
   test('should navigate years with prev/next buttons', async ({ page }) => {
+    // Year's Today waits for the first activity: before it, the door is the way to today.
+    await createActivity(page, 'Test')
     await openYearView(page)
     const currentYear = new Date().getFullYear()
 
@@ -345,11 +362,11 @@ test.describe('Activity Tracker App', () => {
 
     await expect(page.locator('h1').filter({ hasText: String(currentYear - 1) })).toBeVisible()
 
-    // Go to today
-    const todayButton = page.getByLabel('Go to current year')
-    await todayButton.click()
+    // Today goes to today: Month, on the month that holds it.
+    await page.getByLabel('Go to today').click()
 
-    await expect(page.locator('h1').filter({ hasText: String(currentYear) })).toBeVisible()
+    const thisMonth = new Date().toLocaleString('en-US', { month: 'long' })
+    await expect(page.getByTestId('month-title-button')).toHaveText(`${thisMonth} ${currentYear}`)
   })
 
   // ── Statistics ────────────────────────────────────────────
@@ -361,6 +378,7 @@ test.describe('Activity Tracker App', () => {
     await openYearView(page)
     const dayCell = page.getByTestId('day-cell').first()
     await dayCell.click()
+    await daySheetTakesPresses(page)
 
     const checkbox = page.getByTestId('quicklog-activity-checkbox').first()
     await checkbox.click()
@@ -373,11 +391,82 @@ test.describe('Activity Tracker App', () => {
     // an unscoped query now finds both and fails on strict mode rather than on the panel.
     const stats = page.getByTestId('stats-panel')
     await expect(stats.getByText('Statistics')).toBeVisible()
-    await expect(stats.getByText('Active Days')).toBeVisible()
-    await expect(page.getByText('Current Streak')).toBeVisible()
-    await expect(page.getByText('Longest Streak')).toBeVisible()
-    await expect(page.getByText('This Month')).toBeVisible()
+    // The whole list, in order. The run that is still going is said in the header and
+    // nowhere else, and naming the three that stay is what catches a fourth under any
+    // name, where a search for "Current Streak" only catches that one spelling.
+    await expect(stats.getByTestId('stat-label')).toHaveText([
+      'Active Days',
+      'This Month',
+      'Longest Streak',
+    ])
   })
+
+  // ── The run in the header ─────────────────────────────────
+
+  // The header carries a phone copy and a desktop copy of the chip and CSS shows one of
+  // them, so "it is in the page" proves nothing here: a wrapper left at `hidden` passes
+  // that and shows nobody their run. Exactly one, and visible, at each width. This is the
+  // only place the run is said now, so nothing else would notice it missing.
+  for (const [where, viewport] of [
+    ['a phone', { width: 360, height: 800 }],
+    ['a desktop window', { width: 1200, height: 800 }],
+  ] as const) {
+    test(`should show the run in the header from two days in a row, on ${where}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+
+      // Through the first day's door, which is the same road at both widths, opens today's
+      // sheet on the form and leaves the first activity logged for today.
+      await page.locator('[data-testid="first-day-door"]:visible').click()
+      await daySheetTakesPresses(page)
+      await page.getByTestId('quicklog-new-activity-input').fill('Read')
+      await page.getByTestId('quicklog-add-activity').click()
+      await page.getByTestId('quicklog-done-button').click()
+
+      // One day is not a run yet, so nothing at either width. Today is waited for first:
+      // a count of nothing read before the day is drawn as done would pass for any pill.
+      const chip = page.locator('[data-testid="streak-chip"]:visible')
+      await expect(page.locator('[data-testid="today-tile"]:visible')).toHaveClass(/bg-emerald-700/)
+      await expect(page.getByTestId('streak-chip')).toHaveCount(0)
+
+      // Yesterday as well makes two in a row, and the run is there. Written as the next
+      // page starts, not into this one: Daylo writes its state when the page is left, and
+      // that write would put back the days without yesterday.
+      // What is saved has to be there to add to; said here, where a failure can say so,
+      // because an error inside the next page's script would only show as a missing pill.
+      await expect
+        .poll(() => page.evaluate(() => localStorage.getItem('simple-calendar-storage')), {
+          message: 'nothing saved under simple-calendar-storage after logging today',
+        })
+        .not.toBeNull()
+      await page.addInitScript(() => {
+        const key = 'simple-calendar-storage'
+        const raw = localStorage.getItem(key)
+        if (raw === null) return
+        const saved = JSON.parse(raw)
+        if (saved.state.logs.some((log: { id: string }) => log.id === 'yesterday')) return
+        const day = new Date()
+        day.setDate(day.getDate() - 1)
+        const date = [
+          day.getFullYear(),
+          String(day.getMonth() + 1).padStart(2, '0'),
+          String(day.getDate()).padStart(2, '0'),
+        ].join('-')
+        saved.state.logs.push({
+          id: 'yesterday',
+          activityId: saved.state.activities[0].id,
+          date,
+          completed: true,
+          createdAt: date,
+        })
+        localStorage.setItem(key, JSON.stringify(saved))
+      })
+      await page.reload()
+      await expect(chip).toHaveCount(1)
+      await expect(chip).toHaveText('2 days')
+    })
+  }
 
   test('should not show statistics when no activities exist', async ({ page }) => {
     await expect(page.getByText('Statistics')).not.toBeVisible()
@@ -408,6 +497,7 @@ test.describe('Activity Tracker App', () => {
     await openYearView(page)
     const dayCell = page.getByTestId('day-cell').first()
     await dayCell.click()
+    await daySheetTakesPresses(page)
 
     const checkbox = page.getByTestId('quicklog-activity-checkbox').first()
     await checkbox.click()
@@ -467,10 +557,11 @@ test.describe('Activity Tracker App', () => {
   })
 
   test('should have proper ARIA labels on navigation buttons', async ({ page }) => {
+    await createActivity(page, 'Test')
     await openYearView(page)
     await expect(page.getByLabel('Previous year')).toBeVisible()
     await expect(page.getByLabel('Next year')).toBeVisible()
-    await expect(page.getByLabel('Go to current year')).toBeVisible()
+    await expect(page.getByLabel('Go to today')).toBeVisible()
   })
 
   test('should have legend for activity levels', async ({ page }) => {
@@ -961,9 +1052,8 @@ test.describe('the reminder sheet on a phone', () => {
     const resting = await ringOf(page)
 
     // Tabbed to, not focused by script: a focus() call would show the ring under any
-    // implementation, including the one that was wrong. The count is high because the
-    // sheet does not take focus when it opens, so Tab starts at the top of the page
-    // behind it and walks the whole month before reaching the dialog.
+    // implementation, including the one that was wrong. The sheet does not take focus
+    // when it opens; the first Tab brings the focus into it, and the rest walk it.
     const time = page.getByTestId('reminder-time')
     for (
       let press = 0;
@@ -1373,6 +1463,7 @@ async function tickADay(page: import('@playwright/test').Page) {
     String(d.getDate()).padStart(2, '0'),
   ].join('-')
   await page.getByRole('button', { name: new RegExp(`^${today},`) }).click()
+  await daySheetTakesPresses(page)
   await page.getByTestId('quicklog-activity-checkbox').first().click()
   await page.getByTestId('quicklog-done-button').click()
   await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'))

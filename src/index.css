@@ -1,5 +1,26 @@
 @import 'tailwindcss';
 
+/* Every focus-visible: utility follows the two marks lib/quietFocus.ts puts on an element
+   for an engine that does not read focus({ focusVisible }): no ring on data-focus-quiet
+   (focus given back by script after a pointer), and a ring on data-focus-keyboard (focus
+   moved by script for a Tab, which WebKit leaves without one after any click). */
+@custom-variant focus-visible {
+  &:focus-visible:not([data-focus-quiet]) {
+    @slot;
+  }
+  &[data-focus-keyboard] {
+    @slot;
+  }
+}
+
+/* A computer with no touch screen: it hovers, and nothing on it is a finger. What only shows
+   on hover is hidden only here. Not on a tablet, which cannot hover; and not on a touch
+   laptop, which can, but whose finger lands without hovering first, and in Chromium (and so
+   in WebView2) sets the hover on its way down, so a control hidden there takes the tap. */
+@custom-variant no-touch (@media (hover: hover) and (not (any-pointer: coarse)));
+/* Everything else: a phone, a tablet, a touch laptop. */
+@custom-variant touch (@media not ((hover: hover) and (not (any-pointer: coarse))));
+
 /* Tailwind 4 stopped giving buttons a pointer, so on a computer the arrow stayed an arrow
    over every day and every button, and nothing looked pressable. In the base layer so a
    cursor utility on an element still wins over it; a disabled button is left out, so it
@@ -18,6 +39,18 @@
 
 /* Custom CSS Variables - SaaS Modern Style */
 :root {
+  /* What the system bars cover, top and bottom (#198). The larger of what the WebView says
+     through env() and what Android says through MainActivity (lib/systemBars.ts): a WebView
+     older than the edge-to-edge Android 15 says 0 through env() while its bars cover the
+     page, and a newer one says the same number both ways, so max() never counts it twice.
+     Everywhere but Android the second is unset and this is env() alone. Use these, not
+     env(safe-area-inset-*), for anything that has to clear the bars. Left and right are
+     the navigation bar in landscape with three buttons, which sits on a side. */
+  --inset-top: max(env(safe-area-inset-top, 0px), var(--android-status-top, 0px));
+  --inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-navigation-bottom, 0px));
+  --inset-left: max(env(safe-area-inset-left, 0px), var(--android-navigation-left, 0px));
+  --inset-right: max(env(safe-area-inset-right, 0px), var(--android-navigation-right, 0px));
+
   /* Backgrounds */
   --bg-primary: #ffffff;
   --bg-secondary: #f9fafb;
@@ -145,49 +178,187 @@
  * That last one matters because the checked row is emerald-50: with an emerald-500 fill
  * the box would nearly vanish into the row it is meant to mark.
  */
-.app-checkbox {
+.app-checkbox,
+.app-radio {
   appearance: none;
   -webkit-appearance: none;
   width: 20px;
   height: 20px;
   flex-shrink: 0;
   border: 1.5px solid var(--color-gray-500);
-  border-radius: 4px;
   background-color: #fff;
   transition:
     background-color 120ms var(--ease-standard),
     border-color 120ms var(--ease-standard);
 }
 
+.app-checkbox {
+  border-radius: 4px;
+}
+
 /* The hand only while it can be ticked. This rule sits outside the layers, so it beats
    anything a component says, and a disabled box was inviting a press that does nothing. */
-.app-checkbox:not(:disabled) {
+.app-checkbox:not(:disabled),
+.app-radio:not(:disabled) {
   cursor: pointer;
+}
+
+/* A box that cannot be pressed, as on a day that has not happened yet, looks it: faded,
+   so it does not invite a press, while the name beside it keeps its colour to be read.
+   A disabled control is exempt from the contrast minimum (WCAG 1.4.11); the line under
+   the list says why it cannot be pressed. One ticked there by an older version keeps its
+   tick, in a paler green. */
+.app-checkbox:disabled,
+.app-radio:disabled {
+  border-color: var(--color-gray-300);
+  background-color: var(--color-gray-100);
+}
+.app-checkbox:disabled:checked,
+.app-radio:disabled:checked {
+  border-color: var(--color-emerald-300);
+  background-color: var(--color-emerald-300);
 }
 
 /* Only where a pointer can actually hover. On a touch screen the hover state sticks to
    whatever was tapped last, so without this the border stays emerald after tapping and
    unticking, on a box that is no longer checked. */
 @media (hover: hover) {
-  .app-checkbox:hover:not(:checked) {
+  .app-checkbox:hover:not(:checked):not(:disabled),
+  .app-radio:hover:not(:checked):not(:disabled) {
     border-color: var(--color-emerald-600);
   }
 }
 
-.app-checkbox:checked {
+.app-checkbox:checked,
+.app-radio:checked {
   background-color: var(--color-emerald-600);
   border-color: var(--color-emerald-600);
+}
+
+.app-checkbox:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8.5l3.5 3.5L13 5'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: center;
   background-size: 74%;
 }
 
+/* The app's own radio, for the same reason as the checkbox above. The platform's took the
+ * accent of the desktop theme: red or orange in WebKitGTK, next to an emerald row, and
+ * Tailwind's text-emerald-500 and focus:ring did nothing to it without the forms plugin.
+ *
+ * The same colours as the checkbox. The contrast was measured on the pixels WebKitGTK
+ * drew, not worked out from the palette:
+ *
+ *   white dot on emerald-600       3.65:1
+ *   gray-500 ring on white         4.77:1
+ *   gray-500 ring on gray-50       4.56:1  (the row under a pointer)
+ *   emerald-600 disc on emerald-50 3.47:1  (the chosen row)
+ *
+ * 20px like the checkbox: beside a 24px first line, `mt-0.5` centres it on that line. The
+ * rules above are shared with it; only the round shape and the dot are its own.
+ */
+.app-radio {
+  border-radius: 9999px;
+}
+
+/* The dot is a gradient rather than a pseudo-element: an input has no ::before in WebKit. */
+.app-radio:checked {
+  background-image: radial-gradient(circle, #fff 0 3.5px, transparent 4px);
+}
+
 /* Keyboard only: a pointer user clicking the row should not light up a ring. outline
-   rather than a box-shadow ring so nothing can clip it. */
-.app-checkbox:focus-visible {
-  outline: 2px solid var(--color-emerald-600);
-  outline-offset: 2px;
+   rather than a box-shadow ring so nothing can clip it. Through the focus-visible variant,
+   so it follows the same marks as every focus-visible: utility. */
+.app-checkbox,
+.app-radio {
+  @variant focus-visible {
+    outline: 2px solid var(--color-emerald-600);
+    outline-offset: 2px;
+  }
+}
+
+/* A color to choose in Settings (#207): a radio drawn as a small day of that color. It is
+ * the input itself, like the two above, so the arrow keys, the group and "1 of 6" all come
+ * from the platform. The fill and the edge come from the element, as --swatch and
+ * --swatch-edge.
+ *
+ * 44px on a phone, which is the whole target, and 36px where there is a pointer. The
+ * chosen one is said three ways, because the fills are pale and two of them are close: a
+ * dark tick, a 2px dark border, and the name under it in dark type (in Settings.tsx). */
+.done-swatch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex-shrink: 0;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: 0;
+  border-radius: 0.5rem;
+  border: 2px solid var(--swatch-edge);
+  background-color: var(--swatch);
+  cursor: pointer;
+  @variant sm {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+  @variant focus-visible {
+    outline: 2px solid var(--color-emerald-600);
+    outline-offset: 2px;
+  }
+}
+
+.done-swatch:checked {
+  border: 2px solid var(--color-gray-900);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23101828' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3L12.5 5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 60%;
+}
+
+/* "None", the choice that is not a color: white, a grey edge, and a grey line from corner
+ * to corner, which is how "no fill" is drawn wherever colors are chosen. Grey and not the
+ * red some of those use: the one swatch that stands for no color should not bring one, and
+ * red here is the color of Delete.
+ *
+ * Chosen, it keeps the line, so it is still the same swatch, and the tick goes over it on
+ * a white halo. The line falls to the right so that the tick crosses it: rising, it ran
+ * along the tick's long stroke and the two read as one bent line at 36px. */
+.done-swatch-none {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236A7282' stroke-width='0.75'%3E%3Cpath d='M-1 -1L17 17'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+}
+
+.done-swatch-none:checked {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3L12.5 5' stroke='white' stroke-width='6'/%3E%3Cpath d='M3.5 8.5l3 3L12.5 5' stroke='%23101828' stroke-width='2'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236A7282' stroke-width='0.75'%3E%3Cpath d='M-1 -1L17 17'/%3E%3C/svg%3E");
+  background-size:
+    60%,
+    100% 100%;
+}
+
+/* Windows' high contrast, which the Store copy's WebView2 follows, forces the colours and
+   drops background images: the chosen radio looked like the empty one, and the white tick
+   was gone on a light theme. There the platform draws them again, in the system's colours,
+   which is what that setting is for. The color swatches become plain radios the same way:
+   their fills are gone there, and the names under them are what is left to choose by.
+   None is a radio like the other five there, without its line: with no fills to compare it
+   to, the word under it says it. */
+@media (forced-colors: active) {
+  .app-checkbox,
+  .app-radio,
+  .done-swatch {
+    appearance: auto;
+    -webkit-appearance: auto;
+  }
+  .done-swatch,
+  .done-swatch:checked {
+    width: 1.25rem;
+    height: 1.25rem;
+    margin: 0.75rem;
+    background-image: none;
+  }
 }
 
 .checkbox-bounce {
@@ -199,6 +370,32 @@
 @media (prefers-reduced-motion: reduce) {
   .checkbox-bounce {
     animation: none;
+  }
+}
+
+/* The ring around the cross of the card that says a write failed (#330): it empties as the
+   card's ten seconds run out. The duration and whether it runs come from SaveNotice, the
+   same values as its timer. stroke-dashoffset is inherited, so the circle inside follows. */
+@keyframes save-notice-ring {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 100;
+  }
+}
+
+.save-notice-ring {
+  animation-name: save-notice-ring;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* With less movement asked for, no ring: one that stood still would never say how long is
+   left. The card still goes after ten seconds, and its cross is where it always is. */
+@media (prefers-reduced-motion: reduce) {
+  .save-notice-ring {
+    display: none;
   }
 }
 
@@ -227,7 +424,52 @@ body {
   overscroll-behavior-x: none;
 }
 
+/* The scrollbar's room is kept whether or not there is anything to scroll. Month is a few
+ * pixels taller than an 800 px window and Year is not, so with a scrollbar that takes room
+ * (Windows, Linux with overlay scrolling off, macOS set to always show scroll bars) the
+ * page was 15 to 21 px narrower in Month, and the toggle and the gear jumped sideways each
+ * time the view changed. Where scrollbars float over the page (Android, iOS, and macOS
+ * and GTK as they come) this does nothing: an overlay scrollbar has no room to keep.
+ *
+ * Where nothing scrolls, that room is an empty strip down the right edge, and nothing on
+ * the page can paint there: it is outside the viewport, so a fixed backdrop stops at its
+ * edge however wide it is made (measured in Chromium, a backdrop 40 px wider still left
+ * it bare). What shows there is the canvas, which takes the root's background. So the
+ * root gets the page's grey, and while a backdrop is up the root takes on the colour of
+ * that backdrop over the grey, with the same fade. Without this the strip was white beside
+ * a grey page, and stayed white beside a dimmed one with a dialog open.
+ *
+ * The body keeps its own white, and so does everything drawn on top of it. */
+html {
+  scrollbar-gutter: stable;
+  background-color: var(--bg-secondary);
+  transition: background-color 250ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* The two backdrops there are: black at 50% behind a dialog or the day sheet, and at 10%
+   behind Settings, which has one only from 640 px up. Both up at once is a dialog opened
+   from Settings. */
+html:has([data-backdrop='dim'][data-shown='true']) {
+  background-color: color-mix(in srgb, black 50%, var(--bg-secondary));
+}
+
+@media (min-width: 640px) {
+  html:has([data-backdrop='faint'][data-shown='true']) {
+    background-color: color-mix(in srgb, black 10%, var(--bg-secondary));
+  }
+
+  html:has([data-backdrop='faint'][data-shown='true']):has(
+      [data-backdrop='dim'][data-shown='true']
+    ) {
+    background-color: color-mix(in srgb, black 55%, var(--bg-secondary));
+  }
+}
+
+/* The body's size is the root's, written out so that it is multiplied by the phone's text
+   size (scripts/text-zoom-css.js) and everything without a size of its own inherits that.
+   The root's own size is not: it is what rem means, and every box is in rem. */
 body {
+  font-size: 1rem;
   margin: 0;
   min-height: 100dvh;
   background-color: var(--bg-primary);
@@ -241,11 +483,13 @@ body {
     sans-serif;
 }
 
+/* No bottom padding here: App's column and the rescue screen each keep the bottom clear
+   inside their own background. Here as well it was counted twice, and with a 48 px bar the
+   page ended 96 px up and scrolled the extra 48 (#198 review). */
 #root {
   min-height: 100dvh;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: var(--inset-left);
+  padding-right: var(--inset-right);
 }
 
 /* Ripple touch feedback */

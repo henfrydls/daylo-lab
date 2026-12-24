@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog, useToast } from '../ui'
 import { useCalendarStore } from '../../store'
-import { useRemindersAvailable } from '../../hooks'
+import { useOpenDialogs, useReminderOfferOwed, useRemindersAvailable } from '../../hooks'
+import { formatDate } from '../../lib/dates'
+import { useToday } from '../../lib/today'
 import {
   disableReminder,
   enableReminder,
   formatReminderTime,
-  offeredReminderTime,
+  OFFERED_REMINDER_HOUR,
   reconcileReminder,
   refreshReminder,
 } from '../../lib/reminders'
@@ -14,17 +16,50 @@ import {
 /**
  * Keeps the daily reminder in step with whether there is anything to be reminded about.
  *
- * Everything here follows from the same count. The offer is put once, and only after a
- * first habit exists, because asking on an empty app is asking about nothing; the alarm
+ * Everything here follows from the same count. The offer is put once there is a habit and
+ * something was ticked, once nothing else is open (see when it opens, below); the alarm
  * comes down when the last habit goes, because a notification that outlives what it
  * reminds about is how an app gets uninstalled; and it comes back when a habit does.
  *
  * Both the accepted and the declined answer are recorded, so the question is never put
- * again. The setting in the menu is what somebody uses to change their mind.
+ * again. Closing it without answering is not an answer. The setting in the menu is what
+ * somebody uses to change their mind.
  */
-export function DailyReminder() {
+/**
+ * Arm the reminder again at its stored time, and when it can no longer be armed, usually
+ * because the permission was taken away in the phone's settings, turn the switch off and
+ * take down the alarm still on the queue. The plugin restores that alarm after a restart,
+ * so left there it would ring the day the permission came back, under a switch that says
+ * off.
+ *
+ * Not when the answer is null: something newer, the switch or the last habit going, came
+ * in while this was on its way and has decided already, or the phone did not say whether
+ * notifications are allowed. A late "off" acted on here would cancel a reminder somebody
+ * had just turned on.
+ */
+function armAgain(hour: number, minute: number): void {
+  void refreshReminder(hour, minute).then((stillOn) => {
+    if (stillOn === false) {
+      const { setReminder, markReminderOffered } = useCalendarStore.getState()
+      setReminder(false, hour, minute)
+      // It was on, so somebody decided. Marked already if they turned it on in Settings or
+      // through the offer; not on a copy that turned it on before that was kept, which
+      // would otherwise be asked again now that it is off.
+      markReminderOffered()
+      void disableReminder().catch(() => {})
+    }
+  })
+}
+
+interface DailyReminderProps {
+  /** Nothing else is open: no day sheet, no Settings, no sheet, no Export or Import. */
+  canAsk: boolean
+  /** Told when the offer is on screen and when it is gone, so App knows what is up (#326). */
+  onOfferUp?: (up: boolean) => void
+}
+
+export function DailyReminder({ canAsk, onOfferUp }: DailyReminderProps) {
   const activityCount = useCalendarStore((state) => state.activities.length)
-  const offered = useCalendarStore((state) => state.reminderOffered)
   const hour = useCalendarStore((state) => state.reminderHour)
   const minute = useCalendarStore((state) => state.reminderMinute)
   const setReminder = useCalendarStore((state) => state.setReminder)
@@ -53,24 +88,53 @@ export function DailyReminder() {
     const { reminderEnabled, reminderHour, reminderMinute } = useCalendarStore.getState()
     if (!reminderEnabled) return
 
-    // When it could not be armed again, usually because the permission was taken away in
-    // the phone's settings, the switch goes off and so does the alarm still on the queue.
-    // The plugin restores that alarm after a restart, so left there it would ring the day
-    // the permission came back, under a switch that says off.
-    //
-    // Not when the answer is null: something newer, the switch or the last habit going,
-    // came in while this was on its way and has decided already. A late "off" acted on here
-    // would cancel a reminder somebody had just turned on.
-    void refreshReminder(reminderHour, reminderMinute).then((stillOn) => {
-      if (stillOn === false) {
-        setReminder(false, reminderHour, reminderMinute)
-        void disableReminder().catch(() => {})
-      }
-    })
-  }, [available, activityCount, setReminder])
+    armAgain(reminderHour, reminderMinute)
+  }, [available, activityCount])
 
+  // Whether today is logged decides when the reminder next rings: tomorrow when it is, today
+  // when it is not and its time has not come yet (#192). So it is armed again when that
+  // changes within a day: the first tick of the day, and the last one taken off. Not on the
+  // first answer, which the effect above has just armed with, and not for ticks that leave
+  // it as it was. Not when the day itself changes either: a day logged yesterday armed the
+  // reminder from midnight, which is now, so the phone already has today's ring.
+  const today = useToday()
+  const loggedToday = useCalendarStore((state) =>
+    state.logs.some((log) => log.completed && log.date === today)
+  )
+  const before = useRef<{ day: string } | null>(null)
+  useEffect(() => {
+    if (!available) return
+    const was = before.current
+    before.current = { day: today }
+    // Within a day this runs only when loggedToday changed: it is the one dependency left
+    // that can, `available` turns true once, and that first run is the one with nothing
+    // before it.
+    if (was === null || was.day !== today) return
+
+    const { reminderEnabled, reminderHour, reminderMinute, activities } =
+      useCalendarStore.getState()
+    if (!reminderEnabled || activities.length === 0) return
+    armAgain(reminderHour, reminderMinute)
+  }, [available, today, loggedToday])
+
+  // Spent only on an answer the phone gave: on, a refused permission, or a refused
+  // schedule. A call that threw is not an answer, so the offer stays owed and somebody is
+  // told it did not work, the same way a refused schedule is.
   const accept = async () => {
-    const { outcome } = await enableReminder(offerHour, offerMinute)
+    let outcome
+    try {
+      ;({ outcome } = await enableReminder(offerHour, offerMinute))
+    } catch {
+      showToast('Daylo could not set the reminder on this phone', 'error')
+      return
+    }
+    // Not an answer either: the phone said reminders do not exist here after all. Said, so
+    // that "Turn on" does not close on nothing, and left owed.
+    if (outcome === 'unavailable') {
+      showToast('Daylo could not set the reminder on this phone', 'error')
+      return
+    }
+    markReminderOffered()
     if (outcome === 'on') {
       setReminder(true, offerHour, offerMinute)
       return
@@ -85,36 +149,72 @@ export function DailyReminder() {
     }
   }
 
-  // Three things want a person's attention once, and none of them may talk over another:
-  // this offer, the check-in's, and the invitation to write. Whichever opens first takes
-  // the session, and the other two stand down until the next one.
-  const offerThisSession = useCalendarStore((state) => state._offerThisSession)
-  const offerIsOpen = available && !offered && activityCount > 0 && offerThisSession !== 'checkin'
+  // When it opens (1.6, approved on 2026-11-02, confirmed and reviewed on 2026-11-15):
+  //
+  // - Owed, by the one rule in lib/reminders.ts that App also reads: a habit (the first
+  //   one is enough, as in 1.5.5), not answered, not closed this session, and after a
+  //   close without an answer, only on a later day with a tick.
+  // - After something was ticked in this session, with nothing else open: canAsk from App,
+  //   and no other dialog anywhere (useOpenDialogs). The question is about the moment
+  //   somebody has just logged, and it does not stack on the day sheet or whatever
+  //   closing it leads into.
+  // - Once open it stays until it is answered or closed, whatever opens behind it.
+  // - Tapping beside it or back is not an answer. It puts it off to a later day, and the
+  //   third time counts as no. "Not now" and "Turn on" are the answers.
+  const owed = useReminderOfferOwed(available)
+  const tickedThisSession = useCalendarStore((state) => state._tickedThisSession)
+  const dismissReminderOffer = useCalendarStore((state) => state.dismissReminderOffer)
+  const closeReminderOffer = useCalendarStore((state) => state.closeReminderOffer)
+  // Set by the two answers just before the dialog closes itself, so that the close which
+  // follows them is not read as a close without an answer.
+  const answered = useRef(false)
+
+  // Two things want a person's attention once, and neither may talk over the other: this
+  // offer and the question with stars. This one waits while any other dialog is open, and
+  // once it has been made it has the session, and the question waits for the next one
+  // (lib/notices.ts).
+  const otherDialogs = useOpenDialogs((state) => state.open)
+  const mayOpen = owed && tickedThisSession && canAsk && otherDialogs === 0
+  // Latched: whether it may open is checked to open it, not to keep it open. Its own
+  // dialog counts in useOpenDialogs, and canAsk can change under it; either would
+  // otherwise take it away without an answer, and bring it back later in the session.
+  const [offerIsOpen, setOfferIsOpen] = useState(false)
+  if (mayOpen && !offerIsOpen) setOfferIsOpen(true)
   const claimOffer = useCalendarStore((state) => state.claimOffer)
   useEffect(() => {
     if (offerIsOpen) claimOffer('reminder')
-  }, [offerIsOpen, claimOffer])
+    onOfferUp?.(offerIsOpen)
+  }, [offerIsOpen, claimOffer, onOfferUp])
 
-  /**
-   * The hour this offer proposes, fixed the moment it is put.
-   *
-   * Worked out once and held, rather than read on every render: the question is being
-   * asked now, and a time that moved while the dialog was open would mean the sentence
-   * somebody read and the reminder they agreed to were different things. Somebody who
-   * leaves the dialog up across the hour gets what they were offered.
-   */
-  const [proposed] = useState(() => offeredReminderTime())
   const chosen = useCalendarStore((state) => state.reminderTimeChosen)
   // Theirs if they picked one, ours if nobody has. Somebody who went into Settings and set
   // a time before this was ever put has answered the question already.
-  const offerHour = chosen ? hour : proposed.hour
-  const offerMinute = chosen ? minute : proposed.minute
+  const offerHour = chosen ? hour : OFFERED_REMINDER_HOUR
+  const offerMinute = chosen ? minute : 0
 
   return (
     <ConfirmDialog
       isOpen={offerIsOpen}
-      onClose={markReminderOffered}
-      onConfirm={() => void accept()}
+      // The dialog stays in the page while it leaves, and its backdrop still takes taps.
+      // Everything after the first close is ignored until it opens again: a double tap is
+      // one close, and a stray tap after an answer is not a close without one.
+      onClose={() => {
+        if (!offerIsOpen) return
+        if (answered.current) closeReminderOffer()
+        else dismissReminderOffer(formatDate(new Date()))
+        answered.current = false
+        setOfferIsOpen(false)
+      }}
+      onCancel={() => {
+        if (!offerIsOpen) return
+        answered.current = true
+        markReminderOffered()
+      }}
+      onConfirm={() => {
+        if (!offerIsOpen) return
+        answered.current = true
+        void accept()
+      }}
       title="Remind me each evening?"
       message={`A notification around ${formatReminderTime(offerHour, offerMinute)} so the day does not go unlogged. Android picks the exact moment. You can change the time or turn it off in Settings.`}
       confirmText="Turn on"

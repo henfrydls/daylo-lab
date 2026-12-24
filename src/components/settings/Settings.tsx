@@ -1,5 +1,5 @@
-import { useRef, type ReactNode } from 'react'
-import { useCalendarStore } from '../../store'
+import { useEffect, useRef, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { buttonPlace, useCalendarStore, type ButtonPlace } from '../../store'
 import { useShallow } from 'zustand/react/shallow'
 import {
   useAnimatedPresence,
@@ -8,15 +8,20 @@ import {
   useDailyReminder,
   useFocusTrap,
   useKeyboardRing,
+  useMediaQuery,
 } from '../../hooks'
-import { ChevronLeftIcon, ChevronRightIcon, Switch, XIcon } from '../ui'
+import { Button, ChevronLeftIcon, ChevronRightIcon, Switch, XIcon } from '../ui'
 import { WhatGetsSent } from './WhatGetsSent'
 import { turnOffCheckin, turnOnCheckin } from '../../lib/checkin'
 import { isTauri } from '@tauri-apps/api/core'
 import { openLink } from '../../lib/openLink'
+import { CHANGES_URL, RELEASE_NOTE, THIS_VERSION } from '../../lib/whatsNew'
 import { FEEDBACK_MAILTO } from '../../lib/feedbackInvite'
 import type { UpdateStatus } from '../../hooks/useUpdates'
 import { count } from '../../lib/plural'
+import { focusAsDriven } from '../../lib/quietFocus'
+import { DONE_COLORS, doneColor } from '../../lib/colors'
+import { DAY_CIRCLE } from '../calendar/rings'
 
 /** How long the panel takes to arrive and to leave. */
 const TAKES = 250
@@ -35,16 +40,24 @@ interface SettingsProps {
   onFeedback: () => void
   /** Only Android has them, and the section is not there otherwise. */
   hasReminders: boolean
+  /**
+   * Opened to look at the reminder: the menu's "Daily reminder". The section is brought
+   * into view and its switch takes the focus, so the entry lands somewhere of its own.
+   */
+  at?: 'reminders'
+  /**
+   * Where the focus goes on closing when what opened Settings has left the page: a tap on
+   * a menu entry focuses the entry, and the menu takes it away a moment later.
+   */
+  fallbackFocus?: () => HTMLElement | null
   /** False on the web and wherever the check-in was compiled out. */
   canCheckIn: boolean
   updates: {
     supported: boolean
     status: UpdateStatus
-    /** The version waiting, for the small word beside the number. */
-    waiting: string | null
     /** Ask. Never installs, whatever has been found. */
     check: () => void
-    /** Install, which closes Daylo and opens it again. */
+    /** The New version button: update, download, or restart, as the status says. */
     install: () => void
   }
   version: string
@@ -54,14 +67,16 @@ interface SettingsProps {
 function Section({
   title,
   aside,
+  sectionRef,
   children,
 }: {
   title: string
   aside?: string
+  sectionRef?: Ref<HTMLElement>
   children: ReactNode
 }) {
   return (
-    <section className="mt-8 first:mt-0">
+    <section ref={sectionRef} className="mt-8 first:mt-0">
       <div className="flex items-baseline justify-between gap-4">
         <h3 className="text-base font-semibold text-gray-900">{title}</h3>
         {aside === undefined ? null : <p className="text-sm text-gray-500">{aside}</p>}
@@ -177,6 +192,8 @@ export function Settings({
   onImport,
   onFeedback,
   hasReminders,
+  at,
+  fallbackFocus,
   canCheckIn,
   updates,
   version,
@@ -184,7 +201,7 @@ export function Settings({
   const { shouldRender, isVisible } = useAnimatedPresence(isOpen, TAKES)
   const arrived = useArrival(isVisible)
   const surfaceRef = useRef<HTMLDivElement>(null)
-  useFocusTrap(surfaceRef, isOpen, { onEscape: onClose, autoFocus: false })
+  useFocusTrap(surfaceRef, isOpen, { onEscape: onClose, autoFocus: false, fallbackFocus })
 
   const counts = useCalendarStore(
     useShallow((s) => ({ activities: s.activities.length, logs: s.logs.length }))
@@ -197,6 +214,19 @@ export function Settings({
   const reminder = useDailyReminder()
   // The time field decides its own ring: see useKeyboardRing for why the browser cannot.
   const ring = useKeyboardRing(isOpen)
+  // The same width at which the sidebar takes over from the button (lg). With the sidebar
+  // there is no button to place, and a setting that changes nothing is not shown.
+  const hasSidebar = useMediaQuery('(min-width: 1024px)')
+
+  // Once the surface is in the page, which is a render after it is asked for. After the
+  // focus trap has noted what opened it, so closing still gives the focus back there.
+  const remindersRef = useRef<HTMLElement>(null)
+  const toReminder = isOpen && shouldRender && at === 'reminders'
+  useEffect(() => {
+    if (!toReminder) return
+    const toggle = remindersRef.current?.querySelector<HTMLElement>('[role="switch"]')
+    if (toggle) focusAsDriven(toggle)
+  }, [toReminder])
 
   if (!shouldRender) return null
 
@@ -211,6 +241,9 @@ export function Settings({
         }`}
         onClick={onClose}
         aria-hidden="true"
+        // Read by index.css, which dims the scrollbar's strip along with the page.
+        data-backdrop="faint"
+        data-shown={arrived}
       />
       <div
         ref={surfaceRef}
@@ -225,7 +258,7 @@ export function Settings({
         {/* Clear of the notch at the top and of the system's gesture strip at the bottom:
             this surface is fixed to the viewport, so it is outside the wrapper that keeps
             the rest of the app clear of both. */}
-        <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-200 bg-white px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] sm:px-5 sm:pt-3">
+        <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-200 bg-white px-4 pb-3 pt-[calc(0.75rem+var(--inset-top))] sm:px-5 sm:pt-3">
           <button
             type="button"
             onClick={onClose}
@@ -241,18 +274,31 @@ export function Settings({
 
         <div
           data-testid="settings-scroller"
-          className="px-4 pb-[calc(4rem+env(safe-area-inset-bottom))] pt-5 sm:px-5"
+          className="px-4 pb-[calc(4rem+var(--inset-bottom))] pt-5 sm:px-5"
         >
           {hasReminders ? (
-            <Section title="Reminders">
+            <Section title="Reminders" sectionRef={remindersRef}>
+              {/* With notifications blocked, Android no longer asks (after the second no,
+                  or never, below Android 13, when they were turned off in its settings).
+                  Asking again would be refused without a word, which is the dead end this
+                  replaces (#192): the line says what is wrong and the switch goes to the
+                  phone's notification settings for Daylo. Coming back with them allowed
+                  turns the reminder on, and the row goes back to what it was. */}
               <SwitchRow
                 label="Daily reminder"
-                under={reminder.enabled ? `At ${reminder.at}` : 'Off'}
+                under={
+                  reminder.notificationsBlocked
+                    ? 'Notifications are off for Daylo. Tap to allow them.'
+                    : reminder.enabled
+                      ? `At ${reminder.at}`
+                      : 'Off'
+                }
                 checked={reminder.enabled}
                 busy={reminder.busy}
                 testId="reminder-switch"
                 onChange={(next) => {
-                  if (next) void reminder.turnOn(reminder.hour, reminder.minute)
+                  if (next && reminder.notificationsBlocked) void reminder.allowNotifications()
+                  else if (next) void reminder.turnOn(reminder.hour, reminder.minute)
                   else void reminder.turnOff()
                 }}
               />
@@ -334,6 +380,11 @@ export function Settings({
             </Section>
           ) : null}
 
+          <Section title="Calendar">
+            <DoneColorRow />
+            {hasSidebar ? null : <ActivitiesButtonRow />}
+          </Section>
+
           <Section title="Data" aside={held}>
             <GoRow label="Export" onClick={onExport} testId="settings-export" />
             <GoRow label="Import" onClick={onImport} testId="settings-import" />
@@ -369,60 +420,81 @@ export function Settings({
           </Section>
 
           <Section title="About">
+            {/* Two rows of the same shape, one per version, each with its label: the
+                number this copy is, and the one it can get. */}
             <div className="flex min-h-[48px] items-center justify-between gap-3 py-3">
               {updates.supported ? (
                 // The whole row asks and never installs: it is wide, it is in a list
                 // somebody scrolls with a thumb, and installing closes Daylo and opens it
-                // again. Only the word beside the number does that.
+                // again. Only the button in the row below does that.
                 <button
                   type="button"
                   onClick={updates.check}
                   data-testid="settings-check"
                   className="-mx-1 flex min-h-[44px] flex-1 items-center justify-between gap-3 rounded-lg px-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
-                  <span className="text-gray-900">Version</span>
-                  <span className="flex items-center gap-3">
-                    <span className="text-gray-500">{version}</span>
+                  <span className="min-w-0">
+                    <span className="block text-gray-900">Your version</span>
+                    {/* Hidden from screen readers, who read it in the region below
+                        instead: inside the button it would also be part of the row's
+                        name, and the same words would be said twice. */}
+                    {quiet(updates.status) === null ? null : (
+                      <span
+                        className="mt-0.5 block text-sm text-gray-500"
+                        aria-hidden="true"
+                        data-testid="settings-update-status"
+                      >
+                        {quiet(updates.status)}
+                      </span>
+                    )}
                   </span>
+                  <span className="text-gray-500">{version}</span>
                 </button>
               ) : (
                 <>
-                  <span className="text-gray-900">Version</span>
+                  <span className="text-gray-900">Your version</span>
                   <span className="text-gray-500">{version}</span>
                 </>
               )}
-              {updates.waiting === null ? null : (
-                <button
-                  type="button"
-                  onClick={updates.install}
-                  data-testid="settings-update"
-                  className="min-h-[44px] rounded-lg px-2 text-sm font-medium text-emerald-700 underline focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                >
-                  {/* The button does what it says, or it says what it does. Where Daylo
-                      can replace itself this updates; where it cannot, pressing it opens
-                      the downloads page, and on a phone it can never install anything. A
-                      .deb and an unknown format have always been in the second group and
-                      were told "Update" all the same. */}
-                  {updates.status.kind === 'available' && !updates.status.canInstall
-                    ? 'Download'
-                    : 'Update'}
-                </button>
-              )}
             </div>
-            {/* Under the version rather than beside it, and taking no room when there is
-                nothing to say: a row of its own left an empty band with a line above and
-                below it, which reads as something missing. The element stays in the page
-                either way, because a live region that arrives at the same moment as its
-                text is one most screen readers do not read. */}
-            <div className="py-3" hidden={said(updates.status) === ''}>
-              <p
-                className="text-sm text-gray-500"
-                aria-live="polite"
-                data-testid="settings-update-status"
+            {/* The one live region in About, and it holds the content itself rather than a
+                copy of it, so each state is read once whether Settings opens on it or it
+                changes while Settings is open. It is in the page from the first frame,
+                because a live region that arrives with its text is one most screen readers
+                do not read; that is also why opening Settings announces nothing. Outside
+                the row that asks, so it is not part of that button's name. */}
+            <div aria-live="polite" data-testid="settings-update-heard">
+              {/* The quiet line for screen readers: the one under the label is hidden
+                  from them, or it would be read again as part of the row's name. */}
+              <p className="sr-only">{updates.supported ? (quiet(updates.status) ?? '') : ''}</p>
+              {updates.supported ? (
+                <NewVersion status={updates.status} onInstall={updates.install} />
+              ) : null}
+            </div>
+            {/* What changed in this version, for whoever did not open the pill that said
+                it, and the way to the whole list (#194). There in every version with a note,
+                including one that shipped in silence: nobody is interrupted by a row. */}
+            {RELEASE_NOTE === '' ? null : (
+              <a
+                href={CHANGES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="settings-whats-new"
+                onClick={(event) => {
+                  // As in Away below: decided now, before the webview follows the link.
+                  if (!isTauri()) return
+                  event.preventDefault()
+                  void openLink(CHANGES_URL)
+                }}
+                className="flex min-h-[48px] w-full items-center justify-between gap-3 py-3 text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
-                {said(updates.status)}
-              </p>
-            </div>
+                <span className="min-w-0">
+                  <span className="block">What&apos;s new in {THIS_VERSION}</span>
+                  <span className="mt-0.5 block text-sm text-gray-500">{RELEASE_NOTE}</span>
+                </span>
+                <ChevronRightIcon className="h-5 w-5 shrink-0 text-gray-400" aria-hidden="true" />
+              </a>
+            )}
             <div className="py-3">
               <p className="text-gray-900">Made by DLSLabs</p>
               <p className="mt-0.5 text-sm text-gray-500">Henfry De Los Santos</p>
@@ -446,24 +518,283 @@ export function Settings({
   )
 }
 
-/** Nothing at all when nothing is known: a screen that opens knowing nothing claims nothing. */
-function said(status: UpdateStatus): string {
+/**
+ * The color a completed day takes in the month (#207), or None for no color at all, which
+ * is the month as it was before: the dots and nothing under them.
+ *
+ * Radios, and real ones: one tab stop, the arrow keys move and choose, and a screen
+ * reader says the group's name, each color's name and which is chosen without anything
+ * written for it. Each has its name under it on the screen as well, because five pale
+ * fills are not something everybody can tell apart, and under forced colours the fills
+ * are gone and the names are all there is.
+ *
+ * There is no Save: it is a preference like the switches above it, and the month behind
+ * the panel changes as it is pressed, which on a computer is the preview.
+ */
+function DoneColorRow() {
+  const chosen = doneColor(useCalendarStore((s) => s.doneColor))
+  const setDoneColor = useCalendarStore((s) => s.setDoneColor)
+  // The person's own dots on the sample, so it is their month and not a drawing of one.
+  const dots = useCalendarStore(useShallow((s) => s.activities.slice(0, 2).map((a) => a.color)))
+  return (
+    <fieldset className="pb-3" data-testid="done-color" aria-describedby="done-color-about">
+      {/* The top of the row is on the legend: a fieldset's own padding goes under it. */}
+      <legend className="pt-3 text-gray-900">Completed days</legend>
+      <p id="done-color-about" className="mt-0.5 text-sm text-gray-500">
+        The color of a day in the month once something is done. The year stays green.
+      </p>
+      <div className="mt-3 grid grid-cols-6 gap-1">
+        {DONE_COLORS.map((color) => (
+          <label
+            key={color.id}
+            className="flex min-w-0 cursor-pointer flex-col items-center gap-1.5 text-xs"
+          >
+            <input
+              type="radio"
+              name="done-color"
+              value={color.id}
+              checked={chosen.id === color.id}
+              onChange={() => setDoneColor(color.id)}
+              // An id from a later build is drawn as Green and shows Green chosen, and a
+              // radio already checked fires no change: the click is what makes it green (#322).
+              onClick={() => setDoneColor(color.id)}
+              className={color.id === 'none' ? 'done-swatch done-swatch-none' : 'done-swatch'}
+              style={{ '--swatch': color.fill, '--swatch-edge': color.edge } as CSSProperties}
+              data-testid={`done-color-${color.id}`}
+            />
+            <span
+              className={chosen.id === color.id ? 'font-semibold text-gray-900' : 'text-gray-600'}
+            >
+              {color.name}
+            </span>
+          </label>
+        ))}
+      </div>
+      {/* Seven days as the month draws them, two of them with nothing done. The fills are
+          pale enough that a swatch alone does not say what the month will look like, and
+          on a phone this panel covers the month. A picture, not a control. Its numbers sit
+          in the month's circle, which grows with the phone's text (see DAY_CIRCLE). */}
+      <div
+        className="mt-4 grid grid-cols-7 overflow-hidden rounded-lg border border-gray-200"
+        aria-hidden="true"
+        data-testid="done-color-sample"
+      >
+        {[8, 9, 10, 11, 12, 13, 14].map((day, at) => {
+          const isDone = at !== 3 && at !== 6
+          return (
+            <div
+              key={day}
+              className={`min-h-[52px] p-1.5 ${at < 6 ? 'border-r border-gray-200' : ''}`}
+              style={{ backgroundColor: isDone ? chosen.fill : '#fff' }}
+            >
+              <span className={`${DAY_CIRCLE} text-gray-900`}>{day}</span>
+              {isDone ? (
+                <div className="mt-1 flex h-2 items-center gap-0.5">
+                  {(dots.length > 0 ? dots : ['#10B981'])
+                    .slice(0, at % 2 === 0 ? 2 : 1)
+                    .map((c, i) => (
+                      <span
+                        key={i}
+                        className="h-2 w-2 rounded-full forced-color-adjust-none"
+                        style={{ backgroundColor: c }}
+                      />
+                    ))}
+                </div>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+}
+
+const BUTTON_PLACES: { id: ButtonPlace; name: string }[] = [
+  { id: 'top', name: 'At the top' },
+  { id: 'floating', name: 'Bottom corner' },
+]
+
+/**
+ * Where the button that opens the activities sits on a screen with no sidebar (#209).
+ *
+ * Two radios, and real ones: one tab stop, the arrow keys move and choose, and a screen
+ * reader says the group's name, each place's name and which is chosen. Each is a small
+ * drawing of the screen with the button where it would be, because "floating" is a word
+ * for people who build apps, and the drawing needs none.
+ *
+ * No Save: it is a preference like the switches around it, and on a narrow window the
+ * button behind the panel moves as it is pressed.
+ */
+function ActivitiesButtonRow() {
+  const chosen = buttonPlace(useCalendarStore((s) => s.activitiesButton))
+  const setActivitiesButton = useCalendarStore((s) => s.setActivitiesButton)
+  return (
+    <fieldset
+      className="pb-3"
+      data-testid="activities-button-place"
+      aria-describedby="activities-button-about"
+    >
+      {/* The top of the row is on the legend: a fieldset's own padding goes under it. */}
+      <legend className="pt-3 text-gray-900">Activities button</legend>
+      <p id="activities-button-about" className="mt-0.5 text-sm text-gray-500">
+        In the corner it can cover a day.
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-3">
+        {BUTTON_PLACES.map((place) => {
+          const on = chosen === place.id
+          return (
+            <label key={place.id} className="relative cursor-pointer">
+              <input
+                type="radio"
+                name="activities-button"
+                value={place.id}
+                checked={on}
+                onChange={() => setActivitiesButton(place.id)}
+                // The same for a place from a later build, which shows the top chosen (#322).
+                onClick={() => setActivitiesButton(place.id)}
+                className="peer sr-only"
+                data-testid={`activities-button-${place.id}`}
+              />
+              {/* Chosen is said three ways that are not a color: the tick, the darker
+                  edge and the heavier name. */}
+              <span
+                className={`flex flex-col items-center gap-2 rounded-lg border px-3 pb-2.5 pt-3 text-sm peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-emerald-500 ${
+                  on
+                    ? 'border-emerald-700 bg-emerald-50 font-semibold text-gray-900 ring-1 ring-emerald-700'
+                    : 'border-gray-200 text-gray-600'
+                }`}
+              >
+                <PlaceDrawing place={place.id} />
+                {place.name}
+              </span>
+              {on ? (
+                <svg
+                  className="absolute right-2.5 top-2.5 h-4 w-4 text-emerald-700"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 8.5l3.2 3.2L13 5" />
+                </svg>
+              ) : null}
+            </label>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+}
+
+/** A phone the size of a thumbnail, with the button where that place puts it. */
+function PlaceDrawing({ place }: { place: ButtonPlace }) {
+  return (
+    <svg className="h-14 w-10" viewBox="0 0 40 56" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="38" height="54" rx="6" className="fill-white stroke-gray-300" />
+      {/* The top bar, and the grid of days under it. */}
+      <path d="M1 15h38" className="stroke-gray-300" />
+      <rect x="5" y="7" width="9" height="4" rx="2" className="fill-gray-300" />
+      {[21, 28, 35, 42].map((y) =>
+        [5, 13, 21, 29].map((x) => (
+          <rect
+            key={`${x}-${y}`}
+            x={x}
+            y={y}
+            width="6"
+            height="5"
+            rx="1"
+            className="fill-gray-200"
+          />
+        ))
+      )}
+      {place === 'top' ? (
+        <rect x="23" y="5.5" width="12" height="7" rx="2" className="fill-emerald-600" />
+      ) : (
+        <circle
+          cx="31"
+          cy="46"
+          r="5.5"
+          className="fill-emerald-600 stroke-white"
+          strokeWidth={1.5}
+        />
+      )}
+    </svg>
+  )
+}
+
+/**
+ * What sits under "Your version", the way "Off" sits under "Daily reminder". Nothing when
+ * nothing is known, because a screen that opens knowing nothing claims nothing, and
+ * nothing while an update is under way, because the row below says so. With a newer
+ * version out it says so here too: after its three visits the pill has left the header
+ * (#325), and this is where to look, with the button in the row below.
+ */
+function quiet(status: UpdateStatus): string | null {
   switch (status.kind) {
     case 'checking':
       return 'Checking…'
     case 'up-to-date':
-      return 'Daylo is up to date.'
+      return 'Up to date'
     case 'available':
-      return `Daylo ${status.version} is out.`
-    case 'working':
-      return 'Daylo is updating itself.'
-    case 'restart':
-      return 'Done. Restart Daylo to finish.'
+      return 'Update available'
     case 'failed':
       return 'Could not check just now.'
-    case 'idle':
-      return ''
+    default:
+      return null
   }
+}
+
+/** What the button in the New version row says, or null while there is nothing to press. */
+function offer(status: UpdateStatus): string | null {
+  switch (status.kind) {
+    // The button does what it says. Where Daylo can replace itself this updates; where it
+    // cannot (a phone, a .deb, an unknown format) pressing it fetches a file or opens the
+    // downloads page, and Download is the word the sheet on the phone uses for that.
+    case 'available':
+      return status.canInstall ? `Update to ${status.version}` : `Download ${status.version}`
+    case 'restart':
+      return 'Restart to finish'
+    default:
+      return null
+  }
+}
+
+/**
+ * The second row, there only while there is a newer version to talk about. It follows the
+ * status alone: the pill in the header may still be up and saying the same thing, and
+ * Settings offering nothing then was a dead end for whoever came here.
+ */
+function NewVersion({ status, onInstall }: { status: UpdateStatus; onInstall: () => void }) {
+  if (status.kind !== 'available' && status.kind !== 'working' && status.kind !== 'restart') {
+    return null
+  }
+  const word = offer(status)
+  return (
+    <div
+      className="flex min-h-[48px] items-center justify-between gap-3 pb-3"
+      data-testid="settings-new-version"
+    >
+      <span className="text-gray-900">New version</span>
+      {word === null ? (
+        <span className="text-gray-500">Updating…</span>
+      ) : (
+        // The app's green button is white on emerald-500, 2.47:1, and this one carries the
+        // version. Emerald-700 is over 5:1. Marked important because it has to win over
+        // the variant's own background, whatever order the two end up in the stylesheet.
+        <Button
+          size="sm"
+          onClick={onInstall}
+          data-testid="settings-update"
+          className="bg-emerald-700! hover:bg-emerald-800!"
+        >
+          {word}
+        </Button>
+      )}
+    </div>
+  )
 }
 
 /**

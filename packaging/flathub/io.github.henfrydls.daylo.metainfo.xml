@@ -10,16 +10,16 @@
   </developer>
   <description>
     <p>Daylo is a habit tracker with a calendar you can read at a glance. Tick off what you did today and the year fills in with color, so you can see a streak forming or a month you let slip without reading a single number.</p>
-    <p>Your data stays on your device. Daylo has no account, and no server stores your habits or the days you marked. One thing leaves your device unless you turn it off: an anonymous daily check-in that tells us the app is still in use. It carries a random number, the app version, your system, how it was installed and the date, and nothing else. The app tells you the first time it opens, and you can turn it off from the menu at any time. You can export a backup whenever you want and import it on another machine.</p>
+    <p>Your data stays on your device. Daylo has no account, and no server stores your habits or the days you marked. One thing leaves your device unless you turn it off: an anonymous daily check-in that tells us the app is still in use. It carries a random number, the app version, your system, how it was installed, whether you have started a habit, and the date, and nothing else. It is on from the start in a new installation, and you can turn it off at any time in Settings, under Anonymous check-in. You can export a backup whenever you want and import it on another machine.</p>
     <ul>
       <li>Year view: the whole year as one strip of days, or one strip per habit</li>
       <li>Month view: a dot per habit on each day, one tap to mark it</li>
-      <li>Current streak, longest streak and monthly completion</li>
+      <li>Your current streak at the top of the screen, with longest streak and monthly completion</li>
       <li>Export and import your data as JSON or CSV</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.henfrydls.daylo.desktop</launchable>
-  <url type="homepage">https://daylo.henfrydls.com</url>
+  <url type="homepage">https://daylo.henfrydls.com/?utm_source=flathub&amp;utm_medium=listing</url>
   <url type="bugtracker">https://github.com/henfrydls/daylo/issues</url>
   <url type="vcs-browser">https://github.com/henfrydls/daylo</url>
   <url type="donation">https://github.com/sponsors/henfrydls</url>
@@ -39,6 +39,36 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.6.4" date="2026-12-21">
+      <url>https://github.com/henfrydls/daylo/releases/tag/v1.6.4</url>
+      <description>
+        <p>Activity names in the sidebar have more room: on a computer the edit and delete buttons no longer keep their space while hidden, and on a touch screen each activity shows only the pencil, with Delete inside it and long names on up to two lines. A day that has not come yet shows its activities but cannot be ticked. Daylo shows at most one thing per visit that you did not ask for, and none over something you have open. The notice that Daylo could not save is one short sentence that leaves the Activities button free and goes away by itself after 10 seconds. On a phone, a busy day in the month shows one dot and the count of the rest. When Daylo cannot open your data, you can start again once your copy is saved, and a setting that cannot be read no longer stops it from opening.</p>
+      </description>
+    </release>
+    <release version="1.6.3" date="2026-12-14">
+      <url>https://github.com/henfrydls/daylo/releases/tag/v1.6.3</url>
+      <description>
+        <p>Completed days in the month are filled with a soft color, so you can see at a glance which days had something done. Choose it in Settings, under Calendar: green, blue, purple, pink or yellow, or None to keep the month as it was. Deleting an activity now names it and counts its days, and for a few seconds afterwards it can be undone, with all its days back. After an update, Daylo says once what the new version brings, and Settings has a "What's new" row. On a phone or tablet the Activities button is at the top, where it covers no day, and Settings can put it back in the bottom corner.</p>
+      </description>
+    </release>
+    <release version="1.6.2" date="2026-12-07">
+      <url>https://github.com/henfrydls/daylo/releases/tag/v1.6.2</url>
+      <description>
+        <p>A streak now starts at two days in a row, and Daylo no longer shows numbers that say nothing, such as "0 streak" or a best month when there is only one. A double click on a day opens the day and nothing else. When Daylo cannot save, a warning at the top of the screen offers Export straight away. Settings shows your version and the new one in two rows, and the button says which version it gets. Import, Export and editing an activity take the keyboard in as they open, and closing Today or Settings puts you back where you were. The "How is it going?" question waits until nothing else is open, and the choices in Export and Import are drawn in Daylo's green.</p>
+      </description>
+    </release>
+    <release version="1.6.1" date="2026-11-29">
+      <url>https://github.com/henfrydls/daylo/releases/tag/v1.6.1</url>
+      <description>
+        <p>The flame next to your run now grows as the run does: it lights up inside after a week, turns to fire after a month, becomes a bonfire after half a year and turns blue after a whole year. Each month says how it is going, as in "17 of 25 days so far", and the month you started counts from your first day, the same in the statistics, the year view and the year bar. The month view has one Today: when you look at another month, the Today bar stays in its place in white and one click on it brings you back. The year's percentage now sits next to the days it comes from, with the best month on its own. Moving through the day panel or Settings with the keyboard stays inside the panel and shows which button is selected. Ticking a day no longer leaves a blank window when an older backup brought in dates written in an unusual way.</p>
+      </description>
+    </release>
+    <release version="1.6.0" date="2026-11-23">
+      <url>https://github.com/henfrydls/daylo/releases/tag/v1.6.0</url>
+      <description>
+        <p>Your run of days is now at the top of the screen, with a small flame that fills once you log today, and one tap opens a short summary: the run you are on, the longest you have had, and the last 14 days. The Today bar is there at every window size, not only on a phone. The morning after you miss a day, if you had logged 3 days or more in a row before it, a row says that yesterday can still be saved and how many days in a row logging it will make. Today's circle is a dashed outline until you log something. Adding a habit no longer fades the days you already finished, and the month view shows the end of the month before when the 1st falls on a Sunday. The month you are in now shows the same percentage everywhere, counting only the days up to today, and a month that has not started shows a dash. A new installation starts with "Add your first activity" at the top. The anonymous check-in now also says, as a yes or a no, whether you have started a habit, and there is no longer a line about it on the first screen. If Daylo cannot read what it saved, it shows the screen that lets you keep a copy instead of starting empty on top of it.</p>
+      </description>
+    </release>
     <release version="1.4.2" date="2026-10-12">
       <url>https://github.com/henfrydls/daylo/releases/tag/v1.4.2</url>
       <description>

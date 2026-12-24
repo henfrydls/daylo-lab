@@ -1,4 +1,4 @@
-import { differenceInCalendarDays, parseISO } from 'date-fns'
+import { differenceInCalendarDays, isValid, parseISO } from 'date-fns'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { formatDate } from './dates'
 import type { ActivityLog } from '../types'
@@ -19,7 +19,8 @@ import type { ActivityLog } from '../types'
  * pinned by a test to the exact string, because a mail client that meets a stray
  * character shows the reader a body full of percent signs.
  */
-const MAILTO_TO = 'daylo@henfrydls.com'
+/** Where people write to us, from Send feedback and from the screens for a failure. */
+export const MAILTO_TO = 'daylo@henfrydls.com'
 const MAILTO_SUBJECT = 'How Daylo is going'
 const MAILTO_BODY = 'What I am tracking:\r\n\r\nWhat works:\r\n\r\nWhat I wish it did:\r\n'
 
@@ -35,13 +36,18 @@ export interface FeedbackInviteInput {
   logs: ActivityLog[]
   feedbackInviteSeen: boolean
   loggedThisSession: boolean
-  offerThisSession: 'reminder' | 'checkin' | null
   reminderOfferPending: boolean
-  checkinNoticePending: boolean
 }
 
-/** The day a record was made, which is a day the person opened the app. */
-const dayOf = (log: ActivityLog) => formatDate(parseISO(log.createdAt))
+/**
+ * The day a record was made, which is a day the person opened the app, or null when its
+ * createdAt does not read as a date. Such a record does not count towards the week:
+ * formatting it would throw a RangeError, and this runs on every tick.
+ */
+const dayOf = (log: ActivityLog): string | null => {
+  const made = parseISO(log.createdAt)
+  return isValid(made) ? formatDate(made) : null
+}
 
 /**
  * Whether to ask this person, in this session, how it is going.
@@ -76,18 +82,17 @@ export function shouldInviteFeedback(input: FeedbackInviteInput): boolean {
   if (!input.loggedThisSession) return false
   if (input.firstOpenedAt === null || input.firstOpenedAt === input.today) return false
 
-  // Three things want this session and none may talk over another: the reminder offer
-  // goes first, then the check-in's one-line notice, then this. Owed counts as taken, so
-  // a person who has not yet met the other two does not meet this one first.
-  if (input.offerThisSession !== null) return false
-  if (input.reminderOfferPending || input.checkinNoticePending) return false
+  // The reminder offer goes first: owed counts as taken, so a person who has not yet met
+  // the offer does not meet this first. Once any notice has had the session, App holds
+  // this back through lib/notices.ts, the one place that rule lives (#326).
+  if (input.reminderOfferPending) return false
 
   if (input.logs.length === 0) return false
 
-  const days = input.logs.map(dayOf)
-  // Plain string comparison: these are YYYY-MM-DD, which sorts as it reads.
-  const oldestRecord = days.reduce((a, b) => (a < b ? a : b))
-  const start = input.firstOpenedAt < oldestRecord ? input.firstOpenedAt : oldestRecord
+  const days = input.logs.map(dayOf).filter((day) => day !== null)
+  // The earliest of the first day opened and the oldest record that reads. Plain string
+  // comparison: these are YYYY-MM-DD, which sorts as it reads.
+  const start = days.reduce((a, b) => (a < b ? a : b), input.firstOpenedAt)
 
   return differenceInCalendarDays(parseISO(input.today), parseISO(start)) >= 7
 }

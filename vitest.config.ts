@@ -2,16 +2,30 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
+import { releaseForBuild } from './scripts/release-for-build.js'
 
 // Read version from package.json for tests
 const packageJson = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8'))
+
+// What this version says after an update, and whether it says it at all (#194).
+const release = releaseForBuild(__dirname, packageJson.version)
 
 export default defineConfig({
   plugins: [react()],
   define: {
     __APP_VERSION__: JSON.stringify(packageJson.version),
+    __RELEASE_NOTE__: JSON.stringify(release.note),
+    __RELEASE_IS_QUIET__: JSON.stringify(release.quiet),
   },
   test: {
+    // Las pruebas corren donde vive la gente, no en UTC.
+    //
+    // CI corre en UTC y esta maquina en UTC-4, asi que cualquier fallo de fecha que nazca
+    // de confundir el dia UTC con el dia local es invisible justo donde se comprueba todo.
+    // Kolkata porque es media hora: un desfase de media hora rompe tambien la aritmetica
+    // que sobrevive a los desfases enteros, y porque el 48 % de las sesiones de la Store
+    // salen de ahi.
+    env: { TZ: 'Asia/Kolkata' },
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
